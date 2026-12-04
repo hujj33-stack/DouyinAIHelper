@@ -1504,7 +1504,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
                      @"• 修复私信防撤回拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题（全面兼容 40.6.0 TableView/CollectionView/ReusableCommonCell 多层模型、实时刷新可见气泡并增强明暗双主题对比度）\n"
                      @"• 修复长按视频面板使用一次后，刷下一个视频长按无法再次弹出的状态锁问题（改用抖音原生面板关闭方法 + 自动复位 isLongPressPanelShowing）\n"
                      @"• 修复无水印解析保存完成但进度条卡住不提示的问题，升级真实下载进度显示（MB/%）、相册写入看门狗与成功绿标+震动反馈\n"
-                     @"• 「作品详细数据」新增自定义外部解析接口支持（兼容 DY778 格式 https://xxx/api?url=），填入后可查询精确播放量\n"
+                     @"• 「作品详细数据」新增自定义外部解析接口与 API Key 支持（自动附带 Bearer / X-API-Key 请求头及 {url}/{aweme_id}/{key} 占位符），填入后可查询精确播放量\n"
                      @"• 「变身小丑」新增 10 秒强制阅读 + 逐字手动输入免责确认语句门禁（未确认仅锁定小丑模式，其余七大功能完全正常）\n"
                      @"• 完善全插件免责声明，并新增内置「历史更新说明」页面"
         },
@@ -1841,8 +1841,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     cell.detailTextLabel.textColor = [DAITheme secondaryText];
     if (indexPath.row == 0) {
         cell.textLabel.text = @"自定义作品解析接口";
-        cell.detailTextLabel.text = ([DAIConfig shared].workParserEndpoint.length > 0) ? @"已配置" : @"未配置（查播放量）";
-        cell.detailTextLabel.textColor = ([DAIConfig shared].workParserEndpoint.length > 0) ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
+        BOOL hasEp = ([DAIConfig shared].workParserEndpoint.length > 0);
+        BOOL hasKey = ([DAIConfig shared].workParserApiKey.length > 0);
+        cell.detailTextLabel.text = hasEp ? (hasKey ? @"已配置（含 Key）" : @"已配置") : @"未配置（查播放量）";
+        cell.detailTextLabel.textColor = hasEp ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
         cell.imageView.image = DAISymbolImage(@"link.circle.fill", [DAITheme amberAccent]);
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"使用说明";
@@ -1897,21 +1899,28 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
     if (indexPath.row == 0) {
         UIAlertController *al = [UIAlertController alertControllerWithTitle:@"自定义作品解析接口"
-                                                                    message:@"用于「作品详细数据」查询非本人视频的精确播放量，兼容 DY778 格式（如 https://example/api?url=）。留空则仅使用本地数据。"
+                                                                    message:@"用于「作品详细数据」查询非本人视频的精确播放量。支持填第三方或自建解析 URL（如 https://example.com/api?url= ，亦支持 {url}/{aweme_id}/{key} 占位符），如需鉴权可同时选填 API Key（自动附带 Bearer 与 X-API-Key 请求头）。留空则仅使用本地数据。"
                                                              preferredStyle:UIAlertControllerStyleAlert];
         [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.placeholder = @"https://example/api?url=";
+            tf.placeholder = @"解析接口 URL（如 https://example.com/api?url=）";
             tf.text = [DAIConfig shared].workParserEndpoint;
             tf.keyboardType = UIKeyboardTypeURL;
+            tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        }];
+        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"API Key（可选，留空表示免 Key 接口）";
+            tf.text = [DAIConfig shared].workParserApiKey;
             tf.clearButtonMode = UITextFieldViewModeWhileEditing;
         }];
         [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [al addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             [DAIConfig shared].workParserEndpoint = @"";
+            [DAIConfig shared].workParserApiKey = @"";
             [self.tableView reloadData];
         }]];
         [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [DAIConfig shared].workParserEndpoint = al.textFields.firstObject.text ?: @"";
+            [DAIConfig shared].workParserEndpoint = al.textFields.count > 0 ? (al.textFields[0].text ?: @"") : @"";
+            [DAIConfig shared].workParserApiKey = al.textFields.count > 1 ? (al.textFields[1].text ?: @"") : @"";
             [self.tableView reloadData];
         }]];
         [self presentViewController:al animated:YES completion:nil];

@@ -11,6 +11,7 @@ static NSString * const kDAIJokerAutoRestoreKey      = @"dai_v31_joker_auto_rest
 static NSString * const kDAIJokerPullRestoreKey      = @"dai_v40_joker_pull_restore";
 static NSString * const kDAIJokerDisclaimerKey       = @"dai_v102_joker_disclaimer_accepted";
 static NSString * const kDAIWorkParserEndpointKey    = @"dai_v102_work_parser_endpoint";
+static NSString * const kDAIWorkParserApiKeyKey      = @"dai_v102_work_parser_api_key";
 
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
 static NSString * const kDAIPlaybackDefaultRateKey   = @"dai_v44_playback_default_rate";
@@ -237,6 +238,13 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setWorkParserEndpoint:(NSString *)url {
     [[self defaults] setObject:DAITrim(url) forKey:kDAIWorkParserEndpointKey];
+}
+
+- (NSString *)workParserApiKey {
+    return [[self defaults] stringForKey:kDAIWorkParserApiKeyKey] ?: @"";
+}
+- (void)setWorkParserApiKey:(NSString *)key {
+    [[self defaults] setObject:DAITrim(key) forKey:kDAIWorkParserApiKeyKey];
 }
 
 #pragma mark - v4.4 Verified Playback & Feed Enhancements

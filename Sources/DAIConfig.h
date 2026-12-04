@@ -88,8 +88,9 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL jokerPullRefreshRestore;
 @property (nonatomic, assign) BOOL hasAcceptedJokerDisclaimer;
 
-// v1.0.2 Custom external work parser endpoint (DY778-compatible https://xxx/api?url=)
+// v1.0.2 Custom external work parser endpoint & optional API Key
 @property (nonatomic, copy) NSString *workParserEndpoint;
+@property (nonatomic, copy) NSString *workParserApiKey;
 
 // v4.4 Verified Playback & Feed Enhancements (40.6.0 exact selectors)
 @property (nonatomic, assign) BOOL playbackAutoPlayNext;

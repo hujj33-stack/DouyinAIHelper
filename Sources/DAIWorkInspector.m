@@ -237,6 +237,7 @@ static long long DAIWExtractPlayCountFromDictDeep(NSDictionary *dict, NSInteger 
 
 static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *snap, void (^completion)(BOOL updated, NSString * _Nullable note)) {
     NSString *endpoint = [[DAIConfig shared].workParserEndpoint stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *apiKey = [[DAIConfig shared].workParserApiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!snap || snap.itemID.length == 0 || endpoint.length == 0) {
         if (completion) completion(NO, nil);
         return;
@@ -244,15 +245,36 @@ static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *s
 
     NSString *shareURL = [NSString stringWithFormat:@"https://www.douyin.com/video/%@", snap.itemID];
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
-    NSString *encoded = [shareURL stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: shareURL;
+    NSString *encodedURL = [shareURL stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: shareURL;
+    NSString *rawKey = apiKey;
+    if (rawKey.length > 7 && [[rawKey substringToIndex:7].lowercaseString isEqualToString:@"bearer "]) {
+        rawKey = [[rawKey substringFromIndex:7] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    NSString *encodedKey = [rawKey stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: rawKey;
 
-    NSString *reqURLStr = nil;
-    if ([endpoint hasSuffix:@"="]) {
-        reqURLStr = [endpoint stringByAppendingString:encoded];
-    } else if ([endpoint containsString:@"?"]) {
-        reqURLStr = [NSString stringWithFormat:@"%@&url=%@", endpoint, encoded];
-    } else {
-        reqURLStr = [NSString stringWithFormat:@"%@?url=%@", endpoint, encoded];
+    NSString *reqURLStr = endpoint;
+    BOOL hasUrlPlaceholder = ([reqURLStr containsString:@"{url}"] || [reqURLStr containsString:@"{aweme_id}"]);
+    if ([reqURLStr containsString:@"{url}"]) {
+        reqURLStr = [reqURLStr stringByReplacingOccurrencesOfString:@"{url}" withString:encodedURL];
+    }
+    if ([reqURLStr containsString:@"{aweme_id}"]) {
+        reqURLStr = [reqURLStr stringByReplacingOccurrencesOfString:@"{aweme_id}" withString:snap.itemID];
+    }
+    if ([reqURLStr containsString:@"{key}"]) {
+        reqURLStr = [reqURLStr stringByReplacingOccurrencesOfString:@"{key}" withString:encodedKey];
+    }
+    if ([reqURLStr containsString:@"{api_key}"]) {
+        reqURLStr = [reqURLStr stringByReplacingOccurrencesOfString:@"{api_key}" withString:encodedKey];
+    }
+
+    if (!hasUrlPlaceholder) {
+        if ([reqURLStr hasSuffix:@"="]) {
+            reqURLStr = [reqURLStr stringByAppendingString:encodedURL];
+        } else if ([reqURLStr containsString:@"?"]) {
+            reqURLStr = [NSString stringWithFormat:@"%@&url=%@", reqURLStr, encodedURL];
+        } else {
+            reqURLStr = [NSString stringWithFormat:@"%@?url=%@", reqURLStr, encodedURL];
+        }
     }
 
     NSURL *reqURL = [NSURL URLWithString:reqURLStr];
@@ -264,6 +286,13 @@ static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *s
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
     req.timeoutInterval = 12.0;
     [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    if (rawKey.length > 0) {
+        NSString *authVal = (apiKey.length > 7 && [[apiKey substringToIndex:7].lowercaseString isEqualToString:@"bearer "])
+            ? apiKey
+            : [NSString stringWithFormat:@"Bearer %@", rawKey];
+        [req setValue:authVal forHTTPHeaderField:@"Authorization"];
+        [req setValue:rawKey forHTTPHeaderField:@"X-API-Key"];
+    }
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.protocolClasses = @[];
@@ -855,7 +884,7 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     [linkStack addArrangedSubview:pl];
     self.profileLinkLabel = pl;
 
-    // 5. External Parser Endpoint Config Button (Scheme A — DY778 compatible)
+    // 5. External Parser Endpoint & API Key Config Button
     UIButton *epBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     epBtn.translatesAutoresizingMaskIntoConstraints = NO;
     epBtn.backgroundColor = [DAITheme amberSoftBg];
@@ -934,8 +963,11 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     }
 
     NSString *ep = [DAIConfig shared].workParserEndpoint;
-    [self.parserEndpointBtn setTitle:(ep.length > 0 ? @"⚙ 已配置外部解析接口（点此修改 / 重查播放量）" : @"⚙ 配置外部解析接口（查精确播放量 · 兼容 DY778）")
-                            forState:UIControlStateNormal];
+    NSString *ek = [DAIConfig shared].workParserApiKey;
+    NSString *epTitle = (ep.length > 0)
+        ? (ek.length > 0 ? @"⚙ 已配置解析接口与 Key（点此修改 / 重查播放量）" : @"⚙ 已配置外部解析接口（点此修改 / 重查播放量）")
+        : @"⚙ 配置外部解析接口（可选填 API Key 查精确播放量）";
+    [self.parserEndpointBtn setTitle:epTitle forState:UIControlStateNormal];
     self.diggValLabel.text = [NSString stringWithFormat:@"%lld", s.diggCount];
     self.commentValLabel.text = [NSString stringWithFormat:@"%lld", s.commentCount];
     self.collectValLabel.text = [NSString stringWithFormat:@"%lld", s.collectCount];
@@ -1104,23 +1136,31 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
 
 - (void)handleConfigureParserEndpoint {
     UIAlertController *al = [UIAlertController alertControllerWithTitle:@"配置外部作品解析接口"
-                                                                message:@"抖音官方手机端不向非作者下发播放量。填入任意第三方/自建解析接口（兼容 DY778 格式，如 https://example/api?url=）即可自动查询精确播放量；留空则仅使用本地数据。"
+                                                                message:@"抖音官方手机端不向非作者下发播放量。填入第三方或自建解析接口地址（如 https://example.com/api?url= ，亦支持 {url}/{aweme_id}/{key} 占位符）即可自动查询精确播放量；如需鉴权可在下方选填 API Key（自动附带 Bearer 与 X-API-Key 请求头）。"
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"https://example/api?url=";
+        tf.placeholder = @"解析接口 URL（如 https://example.com/api?url=）";
         tf.text = [DAIConfig shared].workParserEndpoint;
         tf.keyboardType = UIKeyboardTypeURL;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"API Key（可选，留空表示免 Key 接口）";
+        tf.text = [DAIConfig shared].workParserApiKey;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
     [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [al addAction:[UIAlertAction actionWithTitle:@"清空接口" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+    [al addAction:[UIAlertAction actionWithTitle:@"清空配置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         [DAIConfig shared].workParserEndpoint = @"";
+        [DAIConfig shared].workParserApiKey = @"";
         [self bindSnapshotToUI];
-        [self showInlineToast:@"已清空外部解析接口"];
+        [self showInlineToast:@"已清空外部解析接口与 Key"];
     }]];
     [al addAction:[UIAlertAction actionWithTitle:@"保存并立即查询" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *u = al.textFields.firstObject.text ?: @"";
+        NSString *u = al.textFields.count > 0 ? (al.textFields[0].text ?: @"") : @"";
+        NSString *k = al.textFields.count > 1 ? (al.textFields[1].text ?: @"") : @"";
         [DAIConfig shared].workParserEndpoint = u;
+        [DAIConfig shared].workParserApiKey = k;
         self.snap.playCount = 0;
         self.snap.playCountResolvedFromDetail = NO;
         [self bindSnapshotToUI];
