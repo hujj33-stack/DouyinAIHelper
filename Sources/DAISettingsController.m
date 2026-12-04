@@ -1500,7 +1500,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.releases = @[
         @{
             @"version": @"v1.0.2 · 当前内测版",
-            @"body": @"• 修复私信防撤回拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题（全面兼容 40.6.0 TableView/CollectionView/ReusableCommonCell 多层模型、实时刷新可见气泡并增强明暗双主题对比度）\n"
+            @"body": @"• 深度修复「变身小丑」四大问题：恢复原主页不再自动关闭小丑开关；严格隔离仅作用于「我」主页，彻底杜绝污染他人主页及「编辑资料/添加朋友」按钮重叠错乱；锁定「我」作品分页 DataController 的目标 UID 并过滤本人作品，下滑加载更多不再恢复自己主页或底部混入自己作品\n"
+                     @"• 修复私信防撤回拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题（全面兼容 40.6.0 TableView/CollectionView/ReusableCommonCell 多层模型、实时刷新可见气泡并增强明暗双主题对比度）\n"
                      @"• 修复长按视频面板使用一次后，刷下一个视频长按无法再次弹出的状态锁问题（改用抖音原生面板关闭方法 + 自动复位 isLongPressPanelShowing）\n"
                      @"• 修复无水印解析保存完成但进度条卡住不提示的问题，升级真实下载进度显示（MB/%）、相册写入看门狗与成功绿标+震动反馈\n"
                      @"• 「作品详细数据」新增自定义外部解析接口支持（兼容 DY778 格式 https://xxx/api?url=），填入后可查询精确播放量\n"

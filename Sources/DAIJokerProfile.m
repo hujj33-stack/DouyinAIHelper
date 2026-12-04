@@ -63,12 +63,15 @@
 #pragma mark - Global Runtime State (Safe Method-Keyed Swizzle Table)
 
 static NSString * const kDAIJokerTargetKey = @"dai_joker_saved_target_v32";
+static const char kDAIAssocIsMyHomeWorkDCKey = 0;
 static DAIJokerTarget *gActiveJokerTarget = nil;
+static NSString *gAppliedTargetUIDOnHomeVC = nil; // tracks which uid is currently loaded in "我" works grid
 static BOOL gJokerHooksInstalled = NO;
 static BOOL gProgrammaticRefresh = NO;
 static __weak UIViewController *gLastHomeVC = nil;
 static __weak UIViewController *gLastOtherProfileVC = nil;
 static UIButton *gQuickJokerButton = nil;
+static NSMutableSet<NSString *> *gHookedWorkDCClasses = nil;
 
 // All swizzles in DAIJokerProfile go through strict ABI-verified DAISafeSwizzle!
 static IMP gOrig_VCViewDidAppear = NULL;
@@ -190,32 +193,96 @@ static NSString *DAIRealCurrentSecUID(void) {
     return DAIJokerStr(DAIJokerKVC(DAIRealCurrentLoginUser(), @"secUserID"));
 }
 
-static BOOL DAIIsHomeVC(id obj) {
-    if (!obj) return NO;
-    NSString *cn = NSStringFromClass([obj class]);
-    return ([cn isEqualToString:@"AWEUserHomeViewControllerV2"] ||
-            [cn isEqualToString:@"AWEUserHomeViewController"] ||
-            [cn containsString:@"UserHomeViewController"]);
-}
-
 static BOOL DAIIsOtherProfileVC(id obj) {
     if (!obj) return NO;
     NSString *cn = NSStringFromClass([obj class]);
-    if (DAIIsHomeVC(obj)) return NO;
     return ([cn isEqualToString:@"AWEUserDetailViewControllerV2"] ||
             [cn isEqualToString:@"AWEUserDetailViewController"] ||
             [cn containsString:@"UserDetailViewController"]);
 }
 
+static BOOL DAIIsProfileLikeVC(id obj) {
+    if (!obj) return NO;
+    NSString *cn = NSStringFromClass([obj class]);
+    return ([cn isEqualToString:@"AWEUserHomeViewControllerV2"] ||
+            [cn isEqualToString:@"AWEUserHomeViewController"] ||
+            [cn containsString:@"UserHomeViewController"] ||
+            [cn containsString:@"MyProfile"] ||
+            DAIIsOtherProfileVC(obj));
+}
+
+/// Strict guard: returns YES ONLY for the user's own "我" root profile tab VC, NEVER for pushed other-user profiles!
+static BOOL DAIIsStrictlyMyHomeVC(id obj) {
+    if (!obj) return NO;
+    if (DAIIsOtherProfileVC(obj)) return NO;
+    NSString *cn = NSStringFromClass([obj class]);
+    BOOL nameLooksHome = ([cn isEqualToString:@"AWEUserHomeViewControllerV2"] ||
+                          [cn isEqualToString:@"AWEUserHomeViewController"] ||
+                          [cn containsString:@"UserHomeViewController"] ||
+                          [cn containsString:@"MyProfile"]);
+    if (!nameLooksHome) return NO;
+
+    // 1. Check explicit isCurrentUser / isMine flags on self or its pageContext
+    id pageCtx = DAIJokerKVC(obj, @"pageContext") ?: DAIJokerKVC(obj, @"context");
+    for (id targetObj in (pageCtx ? @[pageCtx, obj] : @[obj])) {
+        id f1 = DAIJokerKVC(targetObj, @"isCurrentUser");
+        if ([f1 respondsToSelector:@selector(boolValue)] && ![f1 boolValue]) return NO;
+        id f2 = DAIJokerKVC(targetObj, @"isMine");
+        if ([f2 respondsToSelector:@selector(boolValue)] && ![f2 boolValue]) return NO;
+    }
+
+    // 2. If this VC is pushed on a navigation stack (not root) OR lives inside a UserDetailVC, it's an OTHER user's profile!
+    if ([obj isKindOfClass:[UIViewController class]]) {
+        UIViewController *vc = (UIViewController *)obj;
+        if (vc.navigationController) {
+            NSArray *stack = vc.navigationController.viewControllers;
+            if (stack.count > 1 && stack.firstObject != vc) {
+                return NO;
+            }
+        }
+        UIViewController *p = vc.parentViewController;
+        NSInteger hops = 0;
+        while (p && hops < 8) {
+            if (DAIIsOtherProfileVC(p)) return NO;
+            if (p.navigationController) {
+                NSArray *pStack = p.navigationController.viewControllers;
+                if (pStack.count > 1 && pStack.firstObject != p && ![NSStringFromClass([p class]) containsString:@"TabBar"]) {
+                    return NO;
+                }
+            }
+            p = p.parentViewController;
+            hops++;
+        }
+    }
+    return YES;
+}
+
+static BOOL DAIIsHomeVC(id obj) {
+    return DAIIsStrictlyMyHomeVC(obj);
+}
+
+static BOOL DAIIsUserMatchingRealMe(id userObj) {
+    if (!userObj) return YES; // unknown/nil -> rely on VC/context checks
+    NSString *realUID = DAIRealCurrentUID();
+    NSString *uID = DAIJokerStr(DAIJokerKVC(userObj, @"userID"));
+    if (realUID.length > 0 && uID.length > 0) {
+        return [uID isEqualToString:realUID];
+    }
+    id isMeFlag = DAIJokerKVC(userObj, @"isMe");
+    if ([isMeFlag respondsToSelector:@selector(boolValue)]) {
+        return [isMeFlag boolValue];
+    }
+    return YES;
+}
+
 static BOOL DAIViewBelongsToHomeVC(UIView *view) {
     UIResponder *r = view;
     NSInteger hops = 0;
-    while (r && hops < 25) {
+    while (r && hops < 28) {
         if ([r isKindOfClass:[UIViewController class]]) {
-            if (DAIIsHomeVC(r)) return YES;
             if (DAIIsOtherProfileVC(r)) return NO;
-            NSString *cn = NSStringFromClass([r class]);
-            if ([cn containsString:@"MyProfile"] || [cn containsString:@"UserHome"]) return YES;
+            if (DAIIsStrictlyMyHomeVC(r)) return YES;
+            if (DAIIsProfileLikeVC(r)) return NO;
         }
         r = r.nextResponder;
         hops++;
@@ -223,6 +290,8 @@ static BOOL DAIViewBelongsToHomeVC(UIView *view) {
     return NO;
 }
 
+/// Build display model for "我" by cloning REAL ME as the structural base (keeps genuine "我" button/tab/layout flags, ZERO "编辑资料/添加朋友" overlap!),
+/// and ONLY painting the target's visual display fields onto it.
 static id DAIBuildDisplayUserModel(DAIJokerTarget *target) {
     if (!target) return nil;
     id realMe = DAIRealCurrentLoginUser();
@@ -230,54 +299,56 @@ static id DAIBuildDisplayUserModel(DAIJokerTarget *target) {
     NSString *realSecUID = DAIJokerStr(DAIJokerKVC(realMe, @"secUserID"));
 
     Class userCls = NSClassFromString(@"AWEUserModel");
-    if (!userCls) return target.rawTargetUserModel;
+    if (!userCls) return realMe ?: target.rawTargetUserModel;
 
     id display = nil;
-    id src = target.rawTargetUserModel;
-    if (src && [src respondsToSelector:@selector(copyWithZone:)]) {
-        @try { display = [src copy]; } @catch (NSException *e) { display = nil; }
+    // CRITICAL: Clone realMe FIRST so all self-profile UI flags (编辑资料/layout/tabs) stay 100% genuine "我"!
+    if (realMe && [realMe respondsToSelector:@selector(copyWithZone:)]) {
+        @try { display = [realMe copy]; } @catch (NSException *e) { display = nil; }
     }
     if (!display) {
         @try { display = [[userCls alloc] init]; } @catch (NSException *e) { display = nil; }
-        if (!display) return src;
-        if (src) {
-            NSArray<NSString *> *copyKeys = @[
-                @"nickname", @"signature", @"uniqueID", @"uniqueId", @"shortID", @"customID",
-                @"avatarLarger", @"avatarMedium", @"avatarThumb", @"avatar168", @"avatar300",
-                @"coverURL", @"coverUrls", @"whiteCoverUrl", @"roomCover", @"coverAndHeadImageInfo", @"profileCover", @"dynamicCover",
-                @"totalFavorited", @"favoritedCount", @"praiseCount",
-                @"followingCount", @"followCount", @"followerCount", @"fansCount",
-                @"awemeCount", @"favoritingCount", @"collectCount", @"dongtaiCount",
-                @"customVerify", @"enterpriseVerifyReason", @"verificationType",
-                @"ipLocation", @"city", @"province", @"country", @"gender", @"birthday", @"schoolName",
-                @"constellation", @"signatureExtra", @"accountCertInfo"
-            ];
-            for (NSString *k in copyKeys) {
-                id v = DAIJokerKVC(src, k);
-                if (v) DAIJokerSafeSetKVC(display, k, v);
-            }
-        } else {
-            DAIJokerSafeSetKVC(display, @"nickname", target.nickname);
-            DAIJokerSafeSetKVC(display, @"signature", target.signatureText);
-            if (target.uniqueId.length > 0) {
-                DAIJokerSafeSetKVC(display, @"uniqueID", target.uniqueId);
-                DAIJokerSafeSetKVC(display, @"shortID", target.uniqueId);
-            }
-            DAIJokerSafeSetKVC(display, @"totalFavorited", @(target.totalFavorited));
-            DAIJokerSafeSetKVC(display, @"favoritedCount", @(target.totalFavorited));
-            DAIJokerSafeSetKVC(display, @"followingCount", @(target.followingCount));
-            DAIJokerSafeSetKVC(display, @"followerCount", @(target.followerCount));
-            DAIJokerSafeSetKVC(display, @"awemeCount", @(target.awemeCount));
-            if (target.avatarURL.length > 0) {
-                Class urlModelCls = NSClassFromString(@"AWEURLModel");
-                if (urlModelCls) {
-                    id um = [[urlModelCls alloc] init];
-                    DAIJokerSafeSetKVC(um, @"originURLList", @[target.avatarURL]);
-                    DAIJokerSafeSetKVC(um, @"URLList", @[target.avatarURL]);
-                    DAIJokerSafeSetKVC(display, @"avatarLarger", um);
-                    DAIJokerSafeSetKVC(display, @"avatarMedium", um);
-                    DAIJokerSafeSetKVC(display, @"avatarThumb", um);
-                }
+        if (!display) return realMe ?: target.rawTargetUserModel;
+    }
+
+    id src = target.rawTargetUserModel;
+    if (src) {
+        NSArray<NSString *> *visualKeys = @[
+            @"nickname", @"signature", @"uniqueID", @"uniqueId", @"shortID", @"customID", @"uniqueIDForShow",
+            @"avatarLarger", @"avatarMedium", @"avatarThumb", @"avatar168", @"avatar300",
+            @"coverURL", @"coverUrls", @"whiteCoverUrl", @"roomCover", @"coverAndHeadImageInfo", @"profileCover", @"dynamicCover",
+            @"totalFavorited", @"favoritedCount", @"praiseCount",
+            @"followingCount", @"followCount", @"followerCount", @"fansCount",
+            @"awemeCount", @"favoritingCount", @"collectCount", @"dongtaiCount",
+            @"customVerify", @"enterpriseVerifyReason", @"verificationType",
+            @"ipLocation", @"city", @"province", @"country", @"gender", @"birthday", @"schoolName",
+            @"constellation", @"signatureExtra", @"accountCertInfo"
+        ];
+        for (NSString *k in visualKeys) {
+            id v = DAIJokerKVC(src, k);
+            if (v) DAIJokerSafeSetKVC(display, k, v);
+        }
+    } else {
+        DAIJokerSafeSetKVC(display, @"nickname", target.nickname);
+        DAIJokerSafeSetKVC(display, @"signature", target.signatureText);
+        if (target.uniqueId.length > 0) {
+            DAIJokerSafeSetKVC(display, @"uniqueID", target.uniqueId);
+            DAIJokerSafeSetKVC(display, @"shortID", target.uniqueId);
+        }
+        DAIJokerSafeSetKVC(display, @"totalFavorited", @(target.totalFavorited));
+        DAIJokerSafeSetKVC(display, @"favoritedCount", @(target.totalFavorited));
+        DAIJokerSafeSetKVC(display, @"followingCount", @(target.followingCount));
+        DAIJokerSafeSetKVC(display, @"followerCount", @(target.followerCount));
+        DAIJokerSafeSetKVC(display, @"awemeCount", @(target.awemeCount));
+        if (target.avatarURL.length > 0) {
+            Class urlModelCls = NSClassFromString(@"AWEURLModel");
+            if (urlModelCls) {
+                id um = [[urlModelCls alloc] init];
+                DAIJokerSafeSetKVC(um, @"originURLList", @[target.avatarURL]);
+                DAIJokerSafeSetKVC(um, @"URLList", @[target.avatarURL]);
+                DAIJokerSafeSetKVC(display, @"avatarLarger", um);
+                DAIJokerSafeSetKVC(display, @"avatarMedium", um);
+                DAIJokerSafeSetKVC(display, @"avatarThumb", um);
             }
         }
     }
@@ -443,15 +514,10 @@ static UIViewController *DAIFindHomeVCInHierarchy(UIViewController *vc) {
     return nil;
 }
 
-static void DAISyncWorkDataController(id dc, BOOL jokerActive) {
+static void DAIStampTargetIdentityOnWorkDC(id dc, BOOL jokerActive) {
     if (!dc) return;
-    NSString *cn = NSStringFromClass([dc class]);
-    BOOL isWorkDC = ([cn containsString:@"PostWork"] || [cn containsString:@"UserWork"] || [cn containsString:@"AwemePost"] || [cn containsString:@"WorkDataController"]);
-    if (!isWorkDC) return;
-
     NSString *useUID = (jokerActive && gActiveJokerTarget.uid.length > 0) ? gActiveJokerTarget.uid : DAIRealCurrentUID();
     NSString *useSecUID = (jokerActive && gActiveJokerTarget.secUid.length > 0) ? gActiveJokerTarget.secUid : DAIRealCurrentSecUID();
-
     if (useUID.length > 0) {
         DAIJokerSafeSetKVC(dc, @"userID", useUID);
         DAIJokerSafeSetKVC(dc, @"userId", useUID);
@@ -459,6 +525,295 @@ static void DAISyncWorkDataController(id dc, BOOL jokerActive) {
     if (useSecUID.length > 0) {
         DAIJokerSafeSetKVC(dc, @"secUserID", useSecUID);
         DAIJokerSafeSetKVC(dc, @"secUserId", useSecUID);
+    }
+    // IMPORTANT: Keep isCurrentUser = NO on PostWorkDataController ONLY while Joker is active so pagination queries target's public posts instead of realMe's!
+    DAIJokerSafeSetKVC(dc, @"isCurrentUser", @(!jokerActive));
+}
+
+/// Remove any works belonging to realMe from "我"'s disguised works dataSource so own works NEVER bleed into bottom of disguised grid!
+static void DAIFilterOwnWorksOutOfDisguisedDC(id dc) {
+    if (!dc || ![DAIJokerProfile isCurrentlyActive] || !gActiveJokerTarget) return;
+    NSString *realUID = DAIRealCurrentUID();
+    if (realUID.length == 0 || [realUID isEqualToString:gActiveJokerTarget.uid]) return;
+
+    id ds = DAIJokerKVC(dc, @"dataSource");
+    if (![ds isKindOfClass:[NSMutableArray class]]) return;
+    NSMutableArray *arr = (NSMutableArray *)ds;
+    if (arr.count == 0) return;
+
+    NSMutableIndexSet *toRemove = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < arr.count; i++) {
+        id item = arr[i];
+        id author = DAIJokerKVC(item, @"author");
+        NSString *aUID = DAIJokerStr(DAIJokerKVC(author, @"userID"));
+        if (aUID.length > 0 && [aUID isEqualToString:realUID]) {
+            [toRemove addIndex:i];
+        }
+    }
+    if (toRemove.count > 0) {
+        [arr removeObjectsAtIndexes:toRemove];
+    }
+}
+
+/// Dynamically hook pagination & params methods on "我"'s PostWorkDataController class (ONLY acts on instances tagged kDAIAssocIsMyHomeWorkDCKey!)
+static void DAIHookMyWorkDCClassIfNeeded(id dc) {
+    if (!dc) return;
+    objc_setAssociatedObject(dc, &kDAIAssocIsMyHomeWorkDCKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (!gHookedWorkDCClasses) gHookedWorkDCClasses = [NSMutableSet set];
+    Class cls = [dc class];
+    NSString *clsName = NSStringFromClass(cls);
+    if (!clsName || [gHookedWorkDCClasses containsObject:clsName]) return;
+    [gHookedWorkDCClasses addObject:clsName];
+
+    // 1. Hook 1-arg loadMore / refresh / initFetch (void (^)(NSError *))
+    NSArray<NSString *> *oneArgSels = @[
+        @"loadMoreWithCompletion:",
+        @"refreshWithCompletion:",
+        @"initFetchWithCompletion:"
+    ];
+    for (NSString *selName in oneArgSels) {
+        SEL sel = NSSelectorFromString(selName);
+        Class owner = cls;
+        Method m = NULL;
+        while (owner && [NSStringFromClass(owner) hasPrefix:@"AWE"]) {
+            unsigned int mc = 0;
+            Method *ml = class_copyMethodList(owner, &mc);
+            BOOL found = NO;
+            for (unsigned int i = 0; i < mc; i++) {
+                if (method_getName(ml[i]) == sel) { found = YES; m = ml[i]; break; }
+            }
+            if (ml) free(ml);
+            if (found) break;
+            owner = class_getSuperclass(owner);
+        }
+        if (!m || !owner) continue;
+        NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(owner), selName];
+        if ([gHookedWorkDCClasses containsObject:key]) continue;
+
+        __block IMP capturedOrig = method_getImplementation(m);
+        IMP repl = imp_implementationWithBlock(^(id selfObj, id completion) {
+            BOOL isMyDC = [objc_getAssociatedObject(selfObj, &kDAIAssocIsMyHomeWorkDCKey) boolValue];
+            BOOL active = (isMyDC && [DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget != nil);
+            if (active) {
+                DAIStampTargetIdentityOnWorkDC(selfObj, YES);
+            }
+            id wrappedComp = completion;
+            if (active && completion) {
+                void (^origBlock)(id) = [completion copy];
+                wrappedComp = ^(id errOrResp) {
+                    DAIStampTargetIdentityOnWorkDC(selfObj, YES);
+                    DAIFilterOwnWorksOutOfDisguisedDC(selfObj);
+                    if (origBlock) origBlock(errOrResp);
+                };
+            }
+            if (capturedOrig) {
+                ((void (*)(id, SEL, id))capturedOrig)(selfObj, sel, wrappedComp);
+            }
+        });
+        IMP actual = DAISafeSwizzle(owner, sel, NO, 'v', "@", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [gHookedWorkDCClasses addObject:key];
+        } else {
+            imp_removeBlock(repl);
+        }
+    }
+
+    // 1b. Hook 2-arg completion loadMoreWithFilteredCompletion: (void (^)(NSArray *, NSError *))
+    {
+        SEL sel = NSSelectorFromString(@"loadMoreWithFilteredCompletion:");
+        Class owner = cls;
+        Method m = NULL;
+        while (owner && [NSStringFromClass(owner) hasPrefix:@"AWE"]) {
+            unsigned int mc = 0;
+            Method *ml = class_copyMethodList(owner, &mc);
+            BOOL found = NO;
+            for (unsigned int i = 0; i < mc; i++) {
+                if (method_getName(ml[i]) == sel) { found = YES; m = ml[i]; break; }
+            }
+            if (ml) free(ml);
+            if (found) break;
+            owner = class_getSuperclass(owner);
+        }
+        if (m && owner) {
+            NSString *key = [NSString stringWithFormat:@"%@|loadMoreWithFilteredCompletion:", NSStringFromClass(owner)];
+            if (![gHookedWorkDCClasses containsObject:key]) {
+                __block IMP capturedOrig = method_getImplementation(m);
+                IMP repl = imp_implementationWithBlock(^(id selfObj, id completion) {
+                    BOOL isMyDC = [objc_getAssociatedObject(selfObj, &kDAIAssocIsMyHomeWorkDCKey) boolValue];
+                    BOOL active = (isMyDC && [DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget != nil);
+                    if (active) {
+                        DAIStampTargetIdentityOnWorkDC(selfObj, YES);
+                    }
+                    id wrappedComp = completion;
+                    if (active && completion) {
+                        void (^origBlock)(id, id) = [completion copy];
+                        wrappedComp = ^(id listArg, id errArg) {
+                            DAIStampTargetIdentityOnWorkDC(selfObj, YES);
+                            DAIFilterOwnWorksOutOfDisguisedDC(selfObj);
+                            if (origBlock) origBlock(listArg, errArg);
+                        };
+                    }
+                    if (capturedOrig) {
+                        ((void (*)(id, SEL, id))capturedOrig)(selfObj, sel, wrappedComp);
+                    }
+                });
+                IMP actual = DAISafeSwizzle(owner, sel, NO, 'v', "@", repl);
+                if (actual) {
+                    capturedOrig = actual;
+                    [gHookedWorkDCClasses addObject:key];
+                } else {
+                    imp_removeBlock(repl);
+                }
+            }
+        }
+    }
+
+    // 1c. Hook userID / secUserID / isCurrentUser getters on tagged "我" PostWorkDataController so ANY internal request builder uses target!
+    for (NSString *gSelName in @[@"userID", @"userId", @"secUserID", @"secUserId"]) {
+        SEL gSel = NSSelectorFromString(gSelName);
+        Class gOwner = cls;
+        Method gm = NULL;
+        while (gOwner && [NSStringFromClass(gOwner) hasPrefix:@"AWE"]) {
+            unsigned int mc = 0;
+            Method *ml = class_copyMethodList(gOwner, &mc);
+            BOOL found = NO;
+            for (unsigned int i = 0; i < mc; i++) {
+                if (method_getName(ml[i]) == gSel) { found = YES; gm = ml[i]; break; }
+            }
+            if (ml) free(ml);
+            if (found) break;
+            gOwner = class_getSuperclass(gOwner);
+        }
+        if (!gm || !gOwner) continue;
+        NSString *gkey = [NSString stringWithFormat:@"%@|get_%@", NSStringFromClass(gOwner), gSelName];
+        if ([gHookedWorkDCClasses containsObject:gkey]) continue;
+        BOOL isSec = [gSelName.lowercaseString containsString:@"sec"];
+        __block IMP capturedOrig = method_getImplementation(gm);
+        IMP repl = imp_implementationWithBlock(^id(id selfObj) {
+            BOOL isMyDC = [objc_getAssociatedObject(selfObj, &kDAIAssocIsMyHomeWorkDCKey) boolValue];
+            if (isMyDC && [DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget) {
+                NSString *v = isSec ? gActiveJokerTarget.secUid : gActiveJokerTarget.uid;
+                if (v.length > 0) return v;
+            }
+            return capturedOrig ? ((id (*)(id, SEL))capturedOrig)(selfObj, gSel) : nil;
+        });
+        IMP actual = DAISafeSwizzle(gOwner, gSel, NO, '@', "", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [gHookedWorkDCClasses addObject:gkey];
+        } else {
+            imp_removeBlock(repl);
+        }
+    }
+
+    // 2. Hook 3-arg fetchWithCount:type:completion: if present
+    SEL fetchSel = NSSelectorFromString(@"fetchWithCount:type:completion:");
+    Class fOwner = cls;
+    Method fm = NULL;
+    while (fOwner && [NSStringFromClass(fOwner) hasPrefix:@"AWE"]) {
+        unsigned int mc = 0;
+        Method *ml = class_copyMethodList(fOwner, &mc);
+        BOOL found = NO;
+        for (unsigned int i = 0; i < mc; i++) {
+            if (method_getName(ml[i]) == fetchSel) { found = YES; fm = ml[i]; break; }
+        }
+        if (ml) free(ml);
+        if (found) break;
+        fOwner = class_getSuperclass(fOwner);
+    }
+    if (fm && fOwner) {
+        NSString *fkey = [NSString stringWithFormat:@"%@|fetchWithCount:type:completion:", NSStringFromClass(fOwner)];
+        if (![gHookedWorkDCClasses containsObject:fkey]) {
+            __block IMP capturedOrig = method_getImplementation(fm);
+            IMP repl = imp_implementationWithBlock(^(id selfObj, NSInteger count, NSInteger type, id completion) {
+                BOOL isMyDC = [objc_getAssociatedObject(selfObj, &kDAIAssocIsMyHomeWorkDCKey) boolValue];
+                BOOL active = (isMyDC && [DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget != nil);
+                if (active) {
+                    DAIStampTargetIdentityOnWorkDC(selfObj, YES);
+                }
+                id wrappedComp = completion;
+                if (active && completion) {
+                    void (^origBlock)(id) = [completion copy];
+                    wrappedComp = ^(id errOrResp) {
+                        DAIStampTargetIdentityOnWorkDC(selfObj, YES);
+                        DAIFilterOwnWorksOutOfDisguisedDC(selfObj);
+                        if (origBlock) origBlock(errOrResp);
+                    };
+                }
+                if (capturedOrig) {
+                    ((void (*)(id, SEL, NSInteger, NSInteger, id))capturedOrig)(selfObj, fetchSel, count, type, wrappedComp);
+                }
+            });
+            IMP actual = DAISafeSwizzle(fOwner, fetchSel, NO, 'v', "qq@", repl);
+            if (actual) {
+                capturedOrig = actual;
+                [gHookedWorkDCClasses addObject:fkey];
+            } else {
+                imp_removeBlock(repl);
+            }
+        }
+    }
+
+    // 3. Hook params dictionary builders (getParams / requestParams / commonParams) so /aweme/v1/aweme/post/ ALWAYS carries target uid/sec_user_id!
+    for (NSString *pSelName in @[@"getParams", @"requestParams", @"commonParams"]) {
+        SEL pSel = NSSelectorFromString(pSelName);
+        Class pOwner = cls;
+        Method pm = NULL;
+        while (pOwner && [NSStringFromClass(pOwner) hasPrefix:@"AWE"]) {
+            unsigned int mc = 0;
+            Method *ml = class_copyMethodList(pOwner, &mc);
+            BOOL found = NO;
+            for (unsigned int i = 0; i < mc; i++) {
+                if (method_getName(ml[i]) == pSel) { found = YES; pm = ml[i]; break; }
+            }
+            if (ml) free(ml);
+            if (found) break;
+            pOwner = class_getSuperclass(pOwner);
+        }
+        if (!pm || !pOwner) continue;
+        NSString *pkey = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(pOwner), pSelName];
+        if ([gHookedWorkDCClasses containsObject:pkey]) continue;
+
+        __block IMP capturedOrig = method_getImplementation(pm);
+        IMP repl = imp_implementationWithBlock(^id(id selfObj) {
+            id res = capturedOrig ? ((id (*)(id, SEL))capturedOrig)(selfObj, pSel) : nil;
+            BOOL isMyDC = [objc_getAssociatedObject(selfObj, &kDAIAssocIsMyHomeWorkDCKey) boolValue];
+            if (isMyDC && [DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget && [res isKindOfClass:[NSDictionary class]]) {
+                NSMutableDictionary *mut = [(NSDictionary *)res mutableCopy];
+                if (gActiveJokerTarget.uid.length > 0 && mut[@"user_id"]) {
+                    mut[@"user_id"] = gActiveJokerTarget.uid;
+                }
+                if (gActiveJokerTarget.secUid.length > 0) {
+                    mut[@"sec_user_id"] = gActiveJokerTarget.secUid;
+                }
+                return mut;
+            }
+            return res;
+        });
+        IMP actual = DAISafeSwizzle(pOwner, pSel, NO, '@', "", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [gHookedWorkDCClasses addObject:pkey];
+        } else {
+            imp_removeBlock(repl);
+        }
+    }
+}
+
+static void DAISyncWorkDataController(id dc, BOOL jokerActive, BOOL forceResetList) {
+    if (!dc) return;
+    NSString *cn = NSStringFromClass([dc class]);
+    BOOL isWorkDC = ([cn containsString:@"PostWork"] || [cn containsString:@"UserWork"] || [cn containsString:@"AwemePost"] || [cn containsString:@"WorkDataController"]);
+    if (!isWorkDC) return;
+
+    DAIHookMyWorkDCClassIfNeeded(dc);
+    DAIStampTargetIdentityOnWorkDC(dc, jokerActive);
+
+    if (!forceResetList) {
+        if (jokerActive) DAIFilterOwnWorksOutOfDisguisedDC(dc);
+        return;
     }
 
     DAIJokerSafeSetKVC(dc, @"maxCursor", @(0));
@@ -481,8 +836,9 @@ static void DAISyncWorkDataController(id dc, BOOL jokerActive) {
     }
 }
 
-static void DAITriggerNativeRefreshOnVC(UIViewController *vc, NSInteger depth) {
+static void DAITriggerNativeRefreshOnVC(UIViewController *vc, NSInteger depth, BOOL forceResetWorks) {
     if (!vc || depth > 7) return;
+    if (DAIIsOtherProfileVC(vc)) return; // NEVER touch other users' profile VCs!
     BOOL jokerActive = ([DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget != nil);
     NSString *cn = NSStringFromClass([vc class]);
 
@@ -503,10 +859,10 @@ static void DAITriggerNativeRefreshOnVC(UIViewController *vc, NSInteger depth) {
             }
         }
         id dc = DAIJokerKVC(vc, @"dataController") ?: DAIJokerKVC(vc, @"postWorkDataController");
-        DAISyncWorkDataController(dc, jokerActive);
+        DAISyncWorkDataController(dc, jokerActive, forceResetWorks);
     } else {
         id dc = DAIJokerKVC(vc, @"dataController");
-        if (dc) DAISyncWorkDataController(dc, jokerActive);
+        if (dc) DAISyncWorkDataController(dc, jokerActive, forceResetWorks);
     }
 
     SEL cfgSel = NSSelectorFromString(@"configWithContext:user:useCache:");
@@ -522,12 +878,14 @@ static void DAITriggerNativeRefreshOnVC(UIViewController *vc, NSInteger depth) {
         }
     }
 
-    NSArray<NSString *> *sels = @[@"refreshUserData", @"refreshData", @"reloadData", @"p_refreshData", @"refreshDataIfNeed"];
-    for (NSString *s in sels) {
-        SEL sel = NSSelectorFromString(s);
-        if ([vc respondsToSelector:sel]) {
-            @try { ((void (*)(id, SEL))objc_msgSend)(vc, sel); } @catch (NSException *e) {}
-            break;
+    if (forceResetWorks) {
+        NSArray<NSString *> *sels = @[@"refreshUserData", @"refreshData", @"reloadData", @"p_refreshData", @"refreshDataIfNeed"];
+        for (NSString *s in sels) {
+            SEL sel = NSSelectorFromString(s);
+            if ([vc respondsToSelector:sel]) {
+                @try { ((void (*)(id, SEL))objc_msgSend)(vc, sel); } @catch (NSException *e) {}
+                break;
+            }
         }
     }
 
@@ -539,14 +897,14 @@ static void DAITriggerNativeRefreshOnVC(UIViewController *vc, NSInteger depth) {
         }
     }
     for (UIViewController *child in children) {
-        DAITriggerNativeRefreshOnVC(child, depth + 1);
+        DAITriggerNativeRefreshOnVC(child, depth + 1, forceResetWorks);
     }
 }
 
-static void DAIRefreshNativeHomeProfile(void) {
+static void DAIRefreshNativeHomeProfileWithForceReset(BOOL forceResetWorks) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *homeVC = gLastHomeVC;
-        if (!homeVC) {
+        if (!homeVC || !DAIIsStrictlyMyHomeVC(homeVC)) {
             UIWindow *win = [DAIVideoExtractor activeKeyWindow];
             homeVC = DAIFindHomeVCInHierarchy(win.rootViewController);
             gLastHomeVC = homeVC;
@@ -554,11 +912,20 @@ static void DAIRefreshNativeHomeProfile(void) {
         if (!homeVC) return;
 
         gProgrammaticRefresh = YES;
-        DAITriggerNativeRefreshOnVC(homeVC, 0);
+        if ([DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget) {
+            gAppliedTargetUIDOnHomeVC = gActiveJokerTarget.uid.length > 0 ? gActiveJokerTarget.uid : gActiveJokerTarget.nickname;
+        } else {
+            gAppliedTargetUIDOnHomeVC = nil;
+        }
+        DAITriggerNativeRefreshOnVC(homeVC, 0, forceResetWorks);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             gProgrammaticRefresh = NO;
         });
     });
+}
+
+static void DAIRefreshNativeHomeProfile(void) {
+    DAIRefreshNativeHomeProfileWithForceReset(YES);
 }
 
 #pragma mark - Quick Joker Button on Profile Cover / Background Image
@@ -651,11 +1018,15 @@ static id DAI_Hook_HomeUserGetter(id self, SEL _cmd) {
     IMP orig = DAISafeOrigIMP([self class], _cmd, NO);
     id realVal = orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
     if ([DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget) {
-        if (!gActiveJokerTarget.displayUserModel) {
-            gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(gActiveJokerTarget);
-        }
-        if (gActiveJokerTarget.displayUserModel) {
-            return gActiveJokerTarget.displayUserModel;
+        // STRICT GUARD: ONLY substitute on "我" (real root home VC AND realVal actually belongs to realMe!).
+        // NEVER hijack other users' profiles (prevents polluting other profiles & "编辑资料/添加朋友" UI overlap)!
+        if (DAIIsStrictlyMyHomeVC(self) && DAIIsUserMatchingRealMe(realVal)) {
+            if (!gActiveJokerTarget.displayUserModel) {
+                gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(gActiveJokerTarget);
+            }
+            if (gActiveJokerTarget.displayUserModel) {
+                return gActiveJokerTarget.displayUserModel;
+            }
         }
     }
     return realVal;
@@ -665,17 +1036,42 @@ static void DAI_Hook_ConfigWithContextUserUseCache(id self, SEL _cmd, id ctx, id
     IMP orig = DAISafeOrigIMP([self class], _cmd, NO);
     id effectiveUser = user;
     if ([DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget) {
+        // STRICT GUARD 1: If context explicitly says NOT current user, NEVER touch!
+        BOOL ctxSaysOther = NO;
+        if (ctx) {
+            id c1 = DAIJokerKVC(ctx, @"isCurrentUser");
+            if ([c1 respondsToSelector:@selector(boolValue)] && ![c1 boolValue]) ctxSaysOther = YES;
+            id c2 = DAIJokerKVC(ctx, @"isMine");
+            if ([c2 respondsToSelector:@selector(boolValue)] && ![c2 boolValue]) ctxSaysOther = YES;
+        }
+        // STRICT GUARD 2: Check whether passed `user` actually belongs to realMe
         NSString *realUID = DAIRealCurrentUID();
         NSString *passedUID = DAIJokerStr(DAIJokerKVC(user, @"userID"));
-        BOOL isMyHeader = DAIIsHomeVC(self) ||
-                          [NSStringFromClass([self class]) containsString:@"MyProfile"] ||
-                          (realUID.length > 0 && passedUID.length > 0 && [passedUID isEqualToString:realUID]);
-        if (isMyHeader) {
-            if (!gActiveJokerTarget.displayUserModel) {
-                gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(gActiveJokerTarget);
+        BOOL userIsOther = (realUID.length > 0 && passedUID.length > 0 && ![passedUID isEqualToString:realUID]);
+
+        // STRICT GUARD 3: Check whether self/view belongs to an other-user profile VC
+        BOOL selfIsOtherVC = DAIIsOtherProfileVC(self);
+        if (!selfIsOtherVC && [self isKindOfClass:[UIViewController class]] && DAIIsProfileLikeVC(self) && !DAIIsStrictlyMyHomeVC(self)) {
+            selfIsOtherVC = YES;
+        }
+        if (!selfIsOtherVC) {
+            id hostVC = DAIJokerKVC(self, @"viewController") ?: DAIJokerKVC(self, @"parentViewController");
+            if ([hostVC isKindOfClass:[UIViewController class]] && (DAIIsOtherProfileVC(hostVC) || (DAIIsProfileLikeVC(hostVC) && !DAIIsStrictlyMyHomeVC(hostVC)))) {
+                selfIsOtherVC = YES;
             }
-            if (gActiveJokerTarget.displayUserModel) {
-                effectiveUser = gActiveJokerTarget.displayUserModel;
+        }
+
+        if (!ctxSaysOther && !userIsOther && !selfIsOtherVC) {
+            BOOL isMyHeader = DAIIsStrictlyMyHomeVC(self) ||
+                              [NSStringFromClass([self class]) containsString:@"MyProfile"] ||
+                              (realUID.length > 0 && passedUID.length > 0 && [passedUID isEqualToString:realUID]);
+            if (isMyHeader) {
+                if (!gActiveJokerTarget.displayUserModel) {
+                    gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(gActiveJokerTarget);
+                }
+                if (gActiveJokerTarget.displayUserModel) {
+                    effectiveUser = gActiveJokerTarget.displayUserModel;
+                }
             }
         }
     }
@@ -728,10 +1124,19 @@ static long long DAIJokerEstimatedPlayCountForModel(id model) {
     return 1200 + (long long)jitter;
 }
 
+static BOOL DAIIsHomeVCTopVisibleNow(void) {
+    if (!gLastHomeVC || !gLastHomeVC.viewIfLoaded || gLastHomeVC.viewIfLoaded.window == nil) return NO;
+    // If user pushed into an other-user profile on top of the tab bar, do NOT treat as "我" visible!
+    if (gLastOtherProfileVC && gLastOtherProfileVC.viewIfLoaded && gLastOtherProfileVC.viewIfLoaded.window != nil) {
+        return NO;
+    }
+    return YES;
+}
+
 // Variant A: playCount is NSNumber * (@@)
 static NSString *DAI_Hook_PlayCountDesc_Obj(id self, SEL _cmd, id playCountObj, id model) {
     id effectiveCount = playCountObj;
-    if ([DAIJokerProfile isCurrentlyActive] && gLastHomeVC && gLastHomeVC.viewIfLoaded.window != nil) {
+    if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow()) {
         long long rawVal = [playCountObj respondsToSelector:@selector(longLongValue)] ? [playCountObj longLongValue] : 0;
         if (rawVal <= 0 && model) {
             effectiveCount = @(DAIJokerEstimatedPlayCountForModel(model));
@@ -741,7 +1146,7 @@ static NSString *DAI_Hook_PlayCountDesc_Obj(id self, SEL _cmd, id playCountObj, 
         NSString *res = ((NSString * (*)(id, SEL, id, id))gOrig_PlayCountDescObj)(self, _cmd, effectiveCount, model);
         if (res.length > 0 && ![res isEqualToString:@"0"]) return res;
     }
-    if ([DAIJokerProfile isCurrentlyActive] && model) {
+    if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow() && model) {
         return DAIJokerFormatCount(DAIJokerEstimatedPlayCountForModel(model));
     }
     return @"";
@@ -750,7 +1155,7 @@ static NSString *DAI_Hook_PlayCountDesc_Obj(id self, SEL _cmd, id playCountObj, 
 // Variant B: playCount is primitive integer (Q@ / q@) — prevents ARC objc_retain crash on integers!
 static NSString *DAI_Hook_PlayCountDesc_Int(id self, SEL _cmd, unsigned long long playCount, id model) {
     unsigned long long effectiveCount = playCount;
-    if ([DAIJokerProfile isCurrentlyActive] && gLastHomeVC && gLastHomeVC.viewIfLoaded.window != nil) {
+    if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow()) {
         if (playCount == 0 && model) {
             effectiveCount = (unsigned long long)DAIJokerEstimatedPlayCountForModel(model);
         }
@@ -759,14 +1164,14 @@ static NSString *DAI_Hook_PlayCountDesc_Int(id self, SEL _cmd, unsigned long lon
         NSString *res = ((NSString * (*)(id, SEL, unsigned long long, id))gOrig_PlayCountDescInt)(self, _cmd, effectiveCount, model);
         if (res.length > 0 && ![res isEqualToString:@"0"]) return res;
     }
-    if ([DAIJokerProfile isCurrentlyActive] && model) {
+    if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow() && model) {
         return DAIJokerFormatCount(DAIJokerEstimatedPlayCountForModel(model));
     }
     return @"";
 }
 
 static void DAI_Hook_WorkCellConfig(id self, SEL _cmd, id cell, NSInteger idx, id model) {
-    if ([DAIJokerProfile isCurrentlyActive] && model && gLastHomeVC && gLastHomeVC.viewIfLoaded.window != nil) {
+    if ([DAIJokerProfile isCurrentlyActive] && model && DAIIsHomeVCTopVisibleNow()) {
         id stats = DAIJokerKVC(model, @"statistics");
         if (stats) {
             long long pc = [DAIJokerKVC(stats, @"playCount") longLongValue];
@@ -781,25 +1186,47 @@ static void DAI_Hook_WorkCellConfig(id self, SEL _cmd, id cell, NSInteger idx, i
     }
 }
 
+static BOOL DAIHomeVCHasTaggedWorkDC(UIViewController *vc, NSInteger depth) {
+    if (!vc || depth > 6) return NO;
+    id dc = DAIJokerKVC(vc, @"dataController") ?: DAIJokerKVC(vc, @"postWorkDataController");
+    if (dc && [objc_getAssociatedObject(dc, &kDAIAssocIsMyHomeWorkDCKey) boolValue]) {
+        return YES;
+    }
+    NSMutableArray<UIViewController *> *children = [NSMutableArray arrayWithArray:vc.childViewControllers];
+    for (NSString *tabKey in @[@"tabContainerVC", @"mergedTabContainerVC", @"currentTabVC", @"postWorkVC"]) {
+        id obj = DAIJokerKVC(vc, tabKey);
+        if ([obj isKindOfClass:[UIViewController class]] && ![children containsObject:obj]) {
+            [children addObject:obj];
+        }
+    }
+    for (UIViewController *c in children) {
+        if (DAIHomeVCHasTaggedWorkDC(c, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static void DAI_Hook_PullRefreshWithType(id self, SEL _cmd, NSInteger type, id completion) {
     if ([DAIJokerProfile isCurrentlyActive] && !gProgrammaticRefresh) {
-        BOOL isHomeRefresh = YES;
+        BOOL isHomeRefresh = NO;
         id pageCtx = DAIJokerKVC(self, @"pageContext") ?: DAIJokerKVC(self, @"context");
         id mineFlag = DAIJokerKVC(pageCtx, @"isCurrentUser") ?: DAIJokerKVC(self, @"isCurrentUser");
         if (mineFlag && [mineFlag respondsToSelector:@selector(boolValue)]) {
             isHomeRefresh = [mineFlag boolValue];
+        } else {
+            isHomeRefresh = DAIIsHomeVCTopVisibleNow();
         }
-        if (isHomeRefresh && gLastHomeVC && gLastHomeVC.viewIfLoaded.window != nil) {
-            if ([DAIConfig shared].jokerPullRefreshRestore) {
-                [DAIJokerProfile restoreOriginalProfileWithToast:YES];
-            } else {
-                // Keep Joker active! Re-sync target header & works after Douyin's pull-refresh completes
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if ([DAIJokerProfile isCurrentlyActive]) {
-                        DAIRefreshNativeHomeProfile();
-                    }
-                });
-            }
+        if (isHomeRefresh && DAIIsHomeVCTopVisibleNow() && ![DAIConfig shared].jokerPullRefreshRestore) {
+            // Keep Joker active! Pass completion untouched (zero block-signature risk) and re-sync header/filter after async refresh
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow()) {
+                    DAIRefreshNativeHomeProfileWithForceReset(NO);
+                }
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow()) {
+                    DAIRefreshNativeHomeProfileWithForceReset(NO);
+                }
+            });
         }
     }
     if (gOrig_PullRefreshWithType) {
@@ -809,7 +1236,7 @@ static void DAI_Hook_PullRefreshWithType(id self, SEL _cmd, NSInteger type, id c
 
 static void DAI_Hook_PullScrollWillEndDragging(id self, SEL _cmd, UIScrollView *scrollView, CGPoint velocity, CGPoint *targetContentOffset) {
     if ([DAIJokerProfile isCurrentlyActive] && !gProgrammaticRefresh && [DAIConfig shared].jokerPullRefreshRestore && [scrollView isKindOfClass:[UIScrollView class]]) {
-        if (scrollView.contentOffset.y < -110.0 && DAIViewBelongsToHomeVC(scrollView)) {
+        if (scrollView.contentOffset.y < -115.0 && DAIViewBelongsToHomeVC(scrollView)) {
             [DAIJokerProfile restoreOriginalProfileWithToast:YES];
         }
     }
@@ -823,17 +1250,21 @@ static void DAI_Hook_VCViewDidAppear(id self, SEL _cmd, BOOL animated) {
         ((void (*)(id, SEL, BOOL))gOrig_VCViewDidAppear)(self, _cmd, animated);
     }
     [DAILongPressInjector attachToPanelIfNeeded:(UIViewController *)self];
-    if (DAIIsHomeVC(self)) {
+    if (DAIIsStrictlyMyHomeVC(self)) {
         gLastHomeVC = (UIViewController *)self;
         DAIShowQuickJokerButtonOnProfileVC(nil);
         if ([DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget && !gProgrammaticRefresh) {
+            NSString *wantKey = gActiveJokerTarget.uid.length > 0 ? gActiveJokerTarget.uid : gActiveJokerTarget.nickname;
+            BOOL alreadyTagged = DAIHomeVCHasTaggedWorkDC((UIViewController *)self, 0);
+            BOOL needFullReset = (!alreadyTagged || gAppliedTargetUIDOnHomeVC == nil || ![gAppliedTargetUIDOnHomeVC isEqualToString:wantKey]);
             gProgrammaticRefresh = YES;
-            DAITriggerNativeRefreshOnVC((UIViewController *)self, 0);
+            gAppliedTargetUIDOnHomeVC = wantKey;
+            DAITriggerNativeRefreshOnVC((UIViewController *)self, 0, needFullReset);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 gProgrammaticRefresh = NO;
             });
         }
-    } else if (DAIIsOtherProfileVC(self)) {
+    } else if (DAIIsOtherProfileVC(self) || (DAIIsProfileLikeVC(self) && !DAIIsStrictlyMyHomeVC(self))) {
         gLastOtherProfileVC = (UIViewController *)self;
         DAIShowQuickJokerButtonOnProfileVC((UIViewController *)self);
         __weak UIViewController *weakProfileVC = (UIViewController *)self;
@@ -849,7 +1280,8 @@ static void DAI_Hook_VCViewWillDisappear(id self, SEL _cmd, BOOL animated) {
     if (gOrig_VCViewWillDisappear) {
         ((void (*)(id, SEL, BOOL))gOrig_VCViewWillDisappear)(self, _cmd, animated);
     }
-    if (DAIIsOtherProfileVC(self) && gLastOtherProfileVC == self) {
+    if (gLastOtherProfileVC == self) {
+        gLastOtherProfileVC = nil;
         DAIShowQuickJokerButtonOnProfileVC(nil);
     }
 }
@@ -893,14 +1325,13 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     gJokerHooksInstalled = YES;
 
     if ([DAIConfig shared].jokerAutoRestoreOnRestart) {
-        [DAIConfig shared].jokerEnabled = NO;
+        // ONLY clear the active disguise target on restart — KEEP jokerEnabled switch ON so user doesn't have to re-enable it!
         gActiveJokerTarget = nil;
-    } else if ([DAIConfig shared].jokerEnabled) {
+        gAppliedTargetUIDOnHomeVC = nil;
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:kDAIJokerTargetKey];
+    } else if ([DAIConfig shared].jokerEnabled && [DAIConfig shared].hasAcceptedJokerDisclaimer) {
         NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kDAIJokerTargetKey];
         gActiveJokerTarget = [DAIJokerTarget fromDictionary:saved];
-        if (!gActiveJokerTarget) {
-            [DAIConfig shared].jokerEnabled = NO;
-        }
     }
 
     // 1. UIViewController lifecycle (strictly ABI-verified!)
@@ -955,18 +1386,18 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
 
 + (void)syncWithConfig {
     if (![DAIConfig shared].jokerEnabled) {
+        BOOL wasDisguised = (gActiveJokerTarget != nil);
         gActiveJokerTarget = nil;
-        DAIRefreshNativeHomeProfile();
-    } else if (!gActiveJokerTarget) {
-        NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kDAIJokerTargetKey];
-        gActiveJokerTarget = [DAIJokerTarget fromDictionary:saved];
-        if (gActiveJokerTarget) {
-            gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(gActiveJokerTarget);
+        gAppliedTargetUIDOnHomeVC = nil;
+        DAIShowQuickJokerButtonOnProfileVC(nil);
+        if (wasDisguised) {
             DAIRefreshNativeHomeProfile();
         }
-    } else {
+    } else if (gActiveJokerTarget) {
         gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(gActiveJokerTarget);
         DAIRefreshNativeHomeProfile();
+    } else if (gLastOtherProfileVC) {
+        DAIShowQuickJokerButtonOnProfileVC(gLastOtherProfileVC);
     }
 }
 
@@ -983,12 +1414,16 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
 
 + (void)restoreOriginalProfileWithToast:(BOOL)showToast {
     BOOL wasActive = [self isCurrentlyActive];
-    [DAIConfig shared].jokerEnabled = NO;
+    // CRITICAL: Keep [DAIConfig shared].jokerEnabled untouched! Only clear the active disguise target
+    // so the user can disguise again anytime without re-enabling the switch!
     gActiveJokerTarget = nil;
+    gAppliedTargetUIDOnHomeVC = nil;
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kDAIJokerTargetKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
     if (wasActive) {
         DAIRefreshNativeHomeProfile();
         if (showToast) {
-            DAIJokerShowToast(@"🤡 已恢复本人真实主页");
+            DAIJokerShowToast(@"🤡 已恢复本人真实主页（小丑模式开关仍保持开启）");
         }
     }
 }
