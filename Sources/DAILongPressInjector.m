@@ -80,11 +80,11 @@ static void DAILPTriggerAIAnalysisDirectly(void) {
     CGFloat sideInset = 14.0;
     CGFloat rowH = 47.0;
     NSArray<NSDictionary *> *rows = @[
-        @{@"type": @(DAILongPressActionWorkData),       @"icon": @"chart.bar.doc.horizontal.fill", @"title": @"获取作品数据",          @"sub": @"播放/点赞/属地/主页", @"color": [DAITheme amberAccent]},
-        @{@"type": @(DAILongPressActionMediaSaver),     @"icon": @"arrow.down.circle.fill",        @"title": @"无水印保存视频 / 图集",  @"sub": @"原画/图集/原声/头像", @"color": [DAITheme emeraldAccent]},
-        @{@"type": @(DAILongPressActionRecognizeMusic), @"icon": @"music.note",                    @"title": @"识别当前原声音乐",      @"sub": @"免权限 Shazam 识曲",  @"color": [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0]},
-        @{@"type": @(DAILongPressActionAIAnalyze),      @"icon": @"sparkles",                      @"title": @"AI 分析当前视频",       @"sub": @"一键出学习笔记",      @"color": [DAITheme amberLightText]},
-        @{@"type": @(DAILongPressActionOpenHub),        @"icon": @"slider.horizontal.3",           @"title": @"打开虎渐渐助手",        @"sub": [NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]], @"color": [DAITheme primaryText]}
+        @{@"type": @(DAILongPressActionWorkData),       @"icon": @"chart.bar.doc.horizontal.fill", @"title": @"作品数据",   @"sub": @"播放/点赞/属地/主页", @"color": [DAITheme amberAccent]},
+        @{@"type": @(DAILongPressActionMediaSaver),     @"icon": @"arrow.down.circle.fill",        @"title": @"无水印保存", @"sub": @"视频/图集/原声/头像", @"color": [DAITheme emeraldAccent]},
+        @{@"type": @(DAILongPressActionRecognizeMusic), @"icon": @"music.note",                    @"title": @"一键识曲",   @"sub": @"Shazam 声纹识曲",     @"color": [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0]},
+        @{@"type": @(DAILongPressActionAIAnalyze),      @"icon": @"sparkles",                      @"title": @"AI 分析",    @"sub": @"生成视频笔记",        @"color": [DAITheme amberLightText]},
+        @{@"type": @(DAILongPressActionOpenHub),        @"icon": @"slider.horizontal.3",           @"title": @"打开助手",   @"sub": [NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]], @"color": [DAITheme primaryText]}
     ];
 
     CGFloat topPad = 8.0;

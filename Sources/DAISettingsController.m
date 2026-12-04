@@ -651,7 +651,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 @implementation DAIAIHubSettingsViewController
 
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"AI 分析助手"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"AI 助手"; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
@@ -925,7 +925,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @implementation DAICleanerConfigViewController
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"关注僵尸/停更号清理"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"关注清理"; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return section == 0 ? @"扫描筛选规则" : @"执行扫描与清理";
@@ -988,7 +988,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @implementation DAIMusicConfigViewController
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"原声一键识曲"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"一键识曲"; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return section == 0 ? @"识曲引擎配置" : @"快捷触发";
@@ -1048,7 +1048,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @implementation DAIJokerSettingsViewController
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"变身小丑 · 主页模拟"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"小丑模式"; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -1149,7 +1149,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"播放与刷视频增强";
+    self.title = @"播放增强";
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
@@ -1320,7 +1320,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 @implementation DAIRecallSettingsViewController
 
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"私信防撤回与档案馆"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"消息防撤回"; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
@@ -1422,44 +1422,37 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.title = @"使用说明";
     self.guideSections = @[
         @{
-            @"header": @"一、三大快捷呼出方式（无需常驻悬浮球也能用）",
-            @"body": @"1. 【长按视频快捷菜单 · 推荐】：刷视频时直接长按视频画面，弹出菜单最上方（「推荐 / 转发到日常 / 合拍」上方）即可一键点选：\n"
-                     @"   • 获取作品数据（播放/点赞/属地/主页链接/下载原画）\n"
-                     @"   • 无水印保存视频 / 图集（高清原画/全量图集/原声/头像）\n"
-                     @"   • 识别当前原声音乐（免权限 Shazam 声纹识曲）\n"
-                     @"   • AI 分析当前视频（直出学习笔记，关悬浮球也能用）\n"
-                     @"   • 打开虎渐渐助手（直达琥珀控制面板）\n"
-                     @"2. 【抖音设置入口】：进入 抖音「我 → 右上角菜单 → 设置 → 虎渐渐抖音助手」。\n"
-                     @"3. 【任意界面三指双击】：在抖音任意页面用三根手指快速双击屏幕，随时呼出虎渐渐琥珀面板。"
+            @"header": @"一、快捷入口（无需悬浮球也能用）",
+            @"body": @"1. 【长按视频菜单 · 推荐】：刷视频时长按画面，顶部卡片一键呼出：\n"
+                     @"   • 作品数据（播放/点赞/属地/主页链接/下载原画）\n"
+                     @"   • 无水印保存（高清视频/图集/原声/头像）\n"
+                     @"   • 一键识曲（免权限 Shazam 声纹识曲）\n"
+                     @"   • AI 分析（生成视频学习笔记，关悬浮球也能用）\n"
+                     @"   • 打开助手（直达设置面板）\n"
+                     @"2. 【抖音设置】：我 → 右上角菜单 → 设置 → 虎渐渐抖音助手。\n"
+                     @"3. 【三指双击】：任意页面三指双击快速呼出面板。"
         },
         @{
-            @"header": @"二、作品详细数据与无水印解析保存",
-            @"body": @"• 作品详细数据：展示当前作品的作者头像（可一键保存）、昵称、抖音号、UID、secUID、获取时间、作品 ID、完整文案、发布属地、发布时间、播放量/点赞/评论/收藏/分享/下载量、作品链接与作者主页链接。\n"
-                     @"• 顶部「⬇ 下载原画」自动区分视频与多图图集并直接保存到系统相册；「📋 复制信息」一键复制全部数据与主页链接；任意链接也可单独点按复制。"
+            @"header": @"二、作品数据 · 解析接口 · 无水印保存",
+            @"body": @"• 作品数据：查看作者头像（支持保存）、昵称、抖音号、UID、secUID、作品 ID、完整文案、属地、发布时间、播放/点赞/评论/收藏/分享/下载量、作品链接与主页链接。\n"
+                     @"• 解析接口：可在主面板「解析接口」或作品卡片底部填写外部解析 URL 与可选 API Key（自动附带 Bearer / X-API-Key 请求头，亦支持 {url}/{aweme_id}/{key} 占位符），用于查询非本人作品精确播放量。\n"
+                     @"• 无水印保存：自动识别视频或图集，显示实时下载进度并直接存入系统相册。"
         },
         @{
-            @"header": @"三、播放与刷视频增强（40.6.0 实证适配）",
-            @"body": @"• 进入「播放与刷视频增强」可按需开启：自动连播下一条（打开评论/分享面板自动暂停）、默认播放倍速（1.25x/1.5x/2.0x，不干扰长按倍速且跳过图文/直播）、首页沉浸全屏（透明底栏）、防双指误触缩放清屏。\n"
-                     @"• 推荐流过滤支持跳过广告/DOU+投流、直播间预览与低赞视频（500~10000赞），仅作用于首页推荐流并内置防空屏保底，子页底部附「挂载状态自检」。"
+            @"header": @"三、播放增强 · 消息防撤回",
+            @"body": @"• 播放增强：支持自动连播、默认倍速（1.25x~2.0x）、首页沉浸全屏（透明底栏）、防双指误触清屏、过滤广告/直播间/低赞视频（附挂载自检）。\n"
+                     @"• 消息防撤回：关闭时零挂载；开启后透传全部正常私信，对方撤回时保留原内容、在气泡旁显示琥珀色「已防撤回」标签并归档最近 100 条记录。"
         },
         @{
-            @"header": @"四、私信防撤回与琥珀档案馆",
-            @"body": @"• 关闭开关时零挂载，绝不触碰私信类；开启后严格原样透传所有正常私信，杜绝“请升级到最新版查看”。\n"
-                     @"• 对方撤回消息时自动保留原聊天内容、在气泡右上角贴「已防撤回」琥珀标签、顶部弹出简短提示，并归档最近 100 条撤回记录（支持点按复制与左滑删除）。"
+            @"header": @"四、AI 助手（支持三模型与中转 Key）",
+            @"body": @"1. 在「AI 助手」填写任一家 API Key，即可通过长按视频菜单或悬浮球一键总结视频笔记、口播脚本并支持多轮追问。\n"
+                     @"2. DeepSeek 官方 Key 国内免 VPN 直连；Gemini / GPT 官方接口需非港澳 VPN，或填写第三方中转 URL + Key。"
         },
         @{
-            @"header": @"五、AI 视频分析助手与新手 Key / 中转配置",
-            @"body": @"1. 在「AI 分析助手」中填写任一家大模型的 API Key，即可通过长按视频菜单或悬浮球一键提炼视频学习笔记、爆款脚本或口播逐字稿，卡片支持右下角拖拽缩放与多轮追问。\n"
-                     @"2. 【Key 区别】：\n"
-                     @"   • DeepSeek 官方 Key：国内直连免 VPN，deepseek-flash 原生支持识图，deepseek-v4-pro 适合纯文案深度总结。\n"
-                     @"   • Gemini / GPT 官方 Key：连官方地址需非港澳节点 VPN（美/日/新/台）；Google 原生接口支持直传完整视频流听口播。\n"
-                     @"   • 第三方中转站 Key：将 Base URL 改为中转地址（调 Gemini 时开启「OpenAI 兼容格式」），多数国内中转可免 VPN 直连。"
-        },
-        @{
-            @"header": @"六、关注僵尸号清理 · 一键识曲 · 变身小丑",
-            @"body": @"• 关注清理：原生识别当前登录账号，自动排除互关/密友，支持 90/180/365 天停更检测并以 1.5~3 秒随机间隔安全批量取关。\n"
-                     @"• 一键识曲：长按视频或点悬浮球选识曲，自动读抖音曲库或本地提声纹直连 Shazam（自签免权限可用），支持跳网易云 / QQ 音乐 / Apple Music。\n"
-                     @"• 变身小丑：打开他人主页点封面背景图右上角「🤡 变身」确认，即可在本机原生「我」主页模拟对方资料与作品（已补全播放量，下拉刷新默认保持变身）。"
+            @"header": @"五、关注清理 · 一键识曲 · 小丑模式",
+            @"body": @"• 关注清理：排除互关与密友，筛选注销/停更账号（90/180/365 天）并按随机安全间隔批量取关。\n"
+                     @"• 一键识曲：自动读取抖音原声或本地提取声纹直连 Shazam，支持跳转网易云 / QQ / Apple Music。\n"
+                     @"• 小丑模式：完成 10 秒阅读并手动输入免责确认语句后解锁。浏览他人主页点击封面右上角「🤡 变身」，仅在本机「我」主页模拟对方资料与作品，不影响他人主页与真实账号；恢复原主页后总开关保持开启。"
         }
     ];
 }
@@ -1496,17 +1489,17 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"历史更新说明";
+    self.title = @"更新日志";
     self.releases = @[
         @{
             @"version": @"v1.0.2 · 当前内测版",
-            @"body": @"• 深度修复「变身小丑」四大问题：恢复原主页不再自动关闭小丑开关；严格隔离仅作用于「我」主页，彻底杜绝污染他人主页及「编辑资料/添加朋友」按钮重叠错乱；锁定「我」作品分页 DataController 的目标 UID 并过滤本人作品，下滑加载更多不再恢复自己主页或底部混入自己作品\n"
-                     @"• 修复私信防撤回拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题（全面兼容 40.6.0 TableView/CollectionView/ReusableCommonCell 多层模型、实时刷新可见气泡并增强明暗双主题对比度）\n"
-                     @"• 修复长按视频面板使用一次后，刷下一个视频长按无法再次弹出的状态锁问题（改用抖音原生面板关闭方法 + 自动复位 isLongPressPanelShowing）\n"
-                     @"• 修复无水印解析保存完成但进度条卡住不提示的问题，升级真实下载进度显示（MB/%）、相册写入看门狗与成功绿标+震动反馈\n"
-                     @"• 「作品详细数据」新增自定义外部解析接口与 API Key 支持（自动附带 Bearer / X-API-Key 请求头及 {url}/{aweme_id}/{key} 占位符），填入后可查询精确播放量\n"
-                     @"• 「变身小丑」新增 10 秒强制阅读 + 逐字手动输入免责确认语句门禁（未确认仅锁定小丑模式，其余七大功能完全正常）\n"
-                     @"• 完善全插件免责声明，并新增内置「历史更新说明」页面"
+            @"body": @"• 深度修复「小丑模式」：恢复原主页不再关闭总开关；严格隔离仅作用于「我」主页，彻底修复污染他人主页与按钮重叠；修复下拉越界判定，下滑浏览作品不再误恢复或底部混入自己作品，并补齐作品播放量\n"
+                     @"• 修复「消息防撤回」拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题，支持实时刷新与明暗双主题高对比度显示\n"
+                     @"• 修复长按视频菜单使用一次后二次无法弹出的状态锁问题\n"
+                     @"• 修复「无水印保存」进度条卡死问题，升级实时进度与相册写入完成提示+震动反馈\n"
+                     @"• 「作品数据」新增自定义「解析接口」与可选 API Key 支持（支持 Bearer / X-API-Key 请求头及占位符）\n"
+                     @"• 「小丑模式」新增 10 秒阅读 + 手动输入免责语句门禁（不影响其他功能）\n"
+                     @"• 精简全插件功能命名，新增内置「更新日志」并同步更新「使用说明」与免责声明"
         },
         @{
             @"version": @"v1.0.1",
@@ -1549,7 +1542,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 @implementation DAIAboutViewController
 
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"关于插件"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"关于与声明"; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -1610,8 +1603,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"book.fill", [UIColor systemIndigoColor]);
         } else {
-            cell.textLabel.text = @"历史更新说明";
-            cell.detailTextLabel.text = @"查看 v1.0.0 以来每次有效版本迭代记录";
+            cell.textLabel.text = @"更新日志";
+            cell.detailTextLabel.text = @"查看 v1.0.0 以来每次版本更新记录";
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"clock.arrow.circlepath", [DAITheme emeraldAccent]);
         }
@@ -1759,11 +1752,11 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"核心功能模块" : @"帮助、关于与诊断";
+    return section == 0 ? @"功能列表" : @"配置与帮助";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"刷视频时直接「长按视频画面」即可在顶部卡片一键获取作品数据、无水印保存、识曲、AI 分析或打开助手；任意界面三指双击也可快速呼出本面板。";
+    if (section == 0) return @"刷视频时长按画面即可呼出快捷卡片；任意界面三指双击也可打开本面板。";
     return nil;
 }
 
@@ -1781,54 +1774,54 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         cell.textLabel.textColor = [DAITheme primaryText];
 
         if (indexPath.row == 0) {
-            cell.textLabel.text = @"作品详细数据（播放/点赞/属地/主页）";
-            cell.detailTextLabel.text = @"点击立即弹出当前作品卡片 · 播放/赞/评/藏/属地/主页链接/下载原画";
+            cell.textLabel.text = @"作品数据";
+            cell.detailTextLabel.text = @"播放 / 点赞 / 属地 / 主页链接 / 下载原画";
             cell.detailTextLabel.textColor = [DAITheme amberLightText];
             cell.imageView.image = DAISymbolImage(@"chart.bar.doc.horizontal.fill", [DAITheme amberAccent]);
         } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"播放与刷视频增强";
+            cell.textLabel.text = @"播放增强";
             BOOL active = ([cfg activePlaybackFeatureCount] > 0);
             cell.detailTextLabel.text = active
-                ? [NSString stringWithFormat:@"已启用：%@ · 40.6.0 实证精准适配", [DAIPlaybackEnhance summaryTextForCurrentConfig]]
-                : @"未开启 · 自动连播、默认倍速、三层沉浸全屏、防清屏、去广告直播低赞";
+                ? [NSString stringWithFormat:@"已启用：%@", [DAIPlaybackEnhance summaryTextForCurrentConfig]]
+                : @"自动连播 / 默认倍速 / 沉浸全屏 / 过滤流";
             cell.detailTextLabel.textColor = active ? [DAITheme amberLightText] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"bolt.circle.fill", [DAITheme amberAccent]);
         } else if (indexPath.row == 2) {
-            cell.textLabel.text = @"私信防撤回与档案馆";
+            cell.textLabel.text = @"消息防撤回";
             cell.detailTextLabel.text = cfg.recallGuardEnabled
                 ? [DAIRecallGuard summaryTextForCurrentConfig]
-                : @"未开启 · 零误伤透传正常私信、保留撤回气泡、琥珀档案馆";
+                : @"保留撤回内容 · 琥珀标签 · 撤回档案";
             cell.detailTextLabel.textColor = cfg.recallGuardEnabled ? [DAITheme amberLightText] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"lock.shield.fill", [DAITheme amberAccent]);
         } else if (indexPath.row == 3) {
-            cell.textLabel.text = @"无水印解析与保存";
-            cell.detailTextLabel.text = @"点击立即解析当前作品 · 保存无水印视频 / 全量图集 / 原声 / 头像";
+            cell.textLabel.text = @"无水印保存";
+            cell.detailTextLabel.text = @"高清视频 / 全量图集 / 原声 / 头像";
             cell.detailTextLabel.textColor = [DAITheme emeraldAccent];
             cell.imageView.image = DAISymbolImage(@"arrow.down.circle.fill", [DAITheme emeraldAccent]);
         } else if (indexPath.row == 4) {
-            cell.textLabel.text = @"AI 分析助手";
+            cell.textLabel.text = @"AI 助手";
             NSString *curModel = [cfg modelForProvider:cfg.singleProvider];
             cell.detailTextLabel.text = cfg.pluginEnabled
-                ? [NSString stringWithFormat:@"已开启 · %@ · 悬浮球/三模型/模板/历史", curModel]
-                : @"未开启 · 悬浮球开关、三模型配置、Key 指南与历史笔记";
+                ? [NSString stringWithFormat:@"已开启 · %@", curModel]
+                : @"悬浮球 / 多模型 / 笔记模板 / 历史记录";
             cell.detailTextLabel.textColor = cfg.pluginEnabled ? [DAITheme amberLightText] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"sparkles", [DAITheme amberAccent]);
         } else if (indexPath.row == 5) {
-            cell.textLabel.text = @"关注僵尸 / 停更号清理";
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"停更阈值 %ld 天 · %@ · 安全间隔批量取关", (long)cfg.cleanerInactiveDays, cfg.cleanerExcludeMutualAndClose ? @"排除互关密友" : @"全量扫描"];
+            cell.textLabel.text = @"关注清理";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"停更 %ld 天 · %@ · 安全批量取关", (long)cfg.cleanerInactiveDays, cfg.cleanerExcludeMutualAndClose ? @"排除互关密友" : @"全量扫描"];
             cell.detailTextLabel.textColor = [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"person.crop.circle.badge.minus", [DAITheme coralDanger]);
         } else if (indexPath.row == 6) {
-            cell.textLabel.text = @"“创作的原声”一键识曲";
-            cell.detailTextLabel.text = @"免权限 Shazam 声纹识曲 · 一键跳网易云 / QQ / Apple Music";
+            cell.textLabel.text = @"一键识曲";
+            cell.detailTextLabel.text = @"Shazam 声纹识曲 · 跳转音乐平台";
             cell.detailTextLabel.textColor = [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"music.note", [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0]);
         } else {
-            cell.textLabel.text = @"“变身小丑”本机主页模拟";
+            cell.textLabel.text = @"小丑模式";
             NSString *jSummary = [DAIJokerProfile activeTargetSummary];
             cell.detailTextLabel.text = jSummary
-                ? [NSString stringWithFormat:@"正在模拟：%@（已补全播放量）", jSummary]
-                : (cfg.jokerEnabled ? @"已开启 · 浏览他人主页点封面右上角 🤡 变身" : @"未开启 · 原生「我」UI 渲染模拟，不影响真实资料");
+                ? [NSString stringWithFormat:@"模拟中：%@", jSummary]
+                : (cfg.jokerEnabled ? @"已开启 · 浏览他人主页点封面 🤡 变身" : @"本机「我」主页模拟，不影响真实资料");
             cell.detailTextLabel.textColor = jSummary ? [DAITheme amberLightText] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"theatermasks.fill", [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0]);
         }
@@ -1840,27 +1833,27 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     cell.textLabel.textColor = [DAITheme primaryText];
     cell.detailTextLabel.textColor = [DAITheme secondaryText];
     if (indexPath.row == 0) {
-        cell.textLabel.text = @"自定义作品解析接口";
+        cell.textLabel.text = @"解析接口";
         BOOL hasEp = ([DAIConfig shared].workParserEndpoint.length > 0);
         BOOL hasKey = ([DAIConfig shared].workParserApiKey.length > 0);
-        cell.detailTextLabel.text = hasEp ? (hasKey ? @"已配置（含 Key）" : @"已配置") : @"未配置（查播放量）";
+        cell.detailTextLabel.text = hasEp ? (hasKey ? @"已配置（含 Key）" : @"已配置") : @"未配置";
         cell.detailTextLabel.textColor = hasEp ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
         cell.imageView.image = DAISymbolImage(@"link.circle.fill", [DAITheme amberAccent]);
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"使用说明";
         cell.imageView.image = DAISymbolImage(@"book.fill", [DAITheme amberAccent]);
     } else if (indexPath.row == 2) {
-        cell.textLabel.text = @"历史更新说明";
+        cell.textLabel.text = @"更新日志";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]];
         cell.detailTextLabel.textColor = [DAITheme emeraldAccent];
         cell.imageView.image = DAISymbolImage(@"clock.arrow.circlepath", [DAITheme emeraldAccent]);
     } else if (indexPath.row == 3) {
-        cell.textLabel.text = @"关于插件与免责声明";
+        cell.textLabel.text = @"关于与声明";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]];
         cell.detailTextLabel.textColor = [DAITheme amberLightText];
         cell.imageView.image = DAISymbolImage(@"info.circle.fill", [DAITheme amberAccent]);
     } else {
-        cell.textLabel.text = @"抖音 40.6.0 运行时探测";
+        cell.textLabel.text = @"运行诊断";
         cell.imageView.image = DAISymbolImage(@"stethoscope", [DAITheme emeraldAccent]);
     }
     return cell;

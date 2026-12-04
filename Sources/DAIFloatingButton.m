@@ -358,20 +358,20 @@ static DAIFloatingButton *gFloatingButton = nil;
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"确认分析当前视频？" message:msg preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"开始 AI 分析" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"AI 分析" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [weakSelf triggerVideoAnalysisWithPreExtractedContext:previewCtx];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"📊 作品详细数据（播放/点赞/属地/主页）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"📊 作品数据" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [DAIWorkInspector presentForCurrentVideo];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"📥 无水印解析与保存（视频/图集/原声）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"📥 无水印保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [DAIMediaSaver presentForCurrentVideo];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"🎵 一键识曲（原声识别）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"🎵 一键识曲" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [DAIMusicRecognizer recognizeCurrentVideoMusic];
     }]];
     if ([DAIConfig shared].jokerEnabled) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"🤡 变身小丑（模拟此作者主页）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"🤡 小丑模式" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [DAIJokerProfile triggerFromCurrentScreenAuthor];
         }]];
     }
