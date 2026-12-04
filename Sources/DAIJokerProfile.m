@@ -530,11 +530,13 @@ static void DAIStampTargetIdentityOnWorkDC(id dc, BOOL jokerActive) {
     DAIJokerSafeSetKVC(dc, @"isCurrentUser", @(!jokerActive));
 }
 
-/// Remove any works belonging to realMe from "我"'s disguised works dataSource so own works NEVER bleed into bottom of disguised grid!
+static long long DAIJokerEstimatedPlayCountForModel(id model);
+
+/// Remove any works belonging to realMe from "我"'s disguised works dataSource AND patch 0 playCount so "我" grid shows realistic ▷ counts!
 static void DAIFilterOwnWorksOutOfDisguisedDC(id dc) {
     if (!dc || ![DAIJokerProfile isCurrentlyActive] || !gActiveJokerTarget) return;
     NSString *realUID = DAIRealCurrentUID();
-    if (realUID.length == 0 || [realUID isEqualToString:gActiveJokerTarget.uid]) return;
+    BOOL shouldFilterOwn = (realUID.length > 0 && ![realUID isEqualToString:gActiveJokerTarget.uid]);
 
     id ds = DAIJokerKVC(dc, @"dataSource");
     if (![ds isKindOfClass:[NSMutableArray class]]) return;
@@ -544,14 +546,38 @@ static void DAIFilterOwnWorksOutOfDisguisedDC(id dc) {
     NSMutableIndexSet *toRemove = [NSMutableIndexSet indexSet];
     for (NSUInteger i = 0; i < arr.count; i++) {
         id item = arr[i];
-        id author = DAIJokerKVC(item, @"author");
-        NSString *aUID = DAIJokerStr(DAIJokerKVC(author, @"userID"));
-        if (aUID.length > 0 && [aUID isEqualToString:realUID]) {
-            [toRemove addIndex:i];
+        if (shouldFilterOwn) {
+            id author = DAIJokerKVC(item, @"author");
+            NSString *aUID = DAIJokerStr(DAIJokerKVC(author, @"userID"));
+            if (aUID.length > 0 && [aUID isEqualToString:realUID]) {
+                [toRemove addIndex:i];
+                continue;
+            }
+        }
+        // Patch 0 playCount on disguised target's works so "我" works grid doesn't display "▷ 0"
+        id stats = DAIJokerKVC(item, @"statistics");
+        if (stats) {
+            long long pc = [DAIJokerKVC(stats, @"playCount") longLongValue];
+            if (pc <= 0) {
+                long long est = DAIJokerEstimatedPlayCountForModel(item);
+                DAIJokerSafeSetKVC(stats, @"playCount", @(est));
+            }
         }
     }
     if (toRemove.count > 0) {
         [arr removeObjectsAtIndexes:toRemove];
+    }
+}
+
+static void DAIReloadCollectionViewsInView(UIView *view, NSInteger depth) {
+    if (!view || depth > 6) return;
+    if ([view isKindOfClass:[UICollectionView class]]) {
+        [(UICollectionView *)view reloadData];
+    } else if ([view isKindOfClass:[UITableView class]]) {
+        [(UITableView *)view reloadData];
+    }
+    for (UIView *sub in view.subviews) {
+        DAIReloadCollectionViewsInView(sub, depth + 1);
     }
 }
 
@@ -802,7 +828,7 @@ static void DAIHookMyWorkDCClassIfNeeded(id dc) {
     }
 }
 
-static void DAISyncWorkDataController(id dc, BOOL jokerActive, BOOL forceResetList) {
+static void DAISyncWorkDataController(id dc, BOOL jokerActive, BOOL forceResetList, UIViewController * _Nullable ownerVC) {
     if (!dc) return;
     NSString *cn = NSStringFromClass([dc class]);
     BOOL isWorkDC = ([cn containsString:@"PostWork"] || [cn containsString:@"UserWork"] || [cn containsString:@"AwemePost"] || [cn containsString:@"WorkDataController"]);
@@ -827,12 +853,31 @@ static void DAISyncWorkDataController(id dc, BOOL jokerActive, BOOL forceResetLi
         [(NSMutableArray *)ds removeAllObjects];
     }
 
+    __weak UIViewController *weakOwner = ownerVC;
+    void (^onDone)(NSError *) = ^(NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([DAIJokerProfile isCurrentlyActive]) {
+                DAIFilterOwnWorksOutOfDisguisedDC(dc);
+            }
+            UIViewController *ov = weakOwner;
+            if (ov) {
+                SEL rSel = NSSelectorFromString(@"reloadData");
+                if ([ov respondsToSelector:rSel]) {
+                    @try { ((void (*)(id, SEL))objc_msgSend)(ov, rSel); } @catch (NSException *e) {}
+                }
+                if (ov.viewIfLoaded) {
+                    DAIReloadCollectionViewsInView(ov.viewIfLoaded, 0);
+                }
+            }
+        });
+    };
+
     SEL refreshComp = NSSelectorFromString(@"refreshWithCompletion:");
     SEL initFetch = NSSelectorFromString(@"initFetchWithCompletion:");
     if ([dc respondsToSelector:refreshComp]) {
-        @try { ((void (*)(id, SEL, id))objc_msgSend)(dc, refreshComp, ^(NSError *err) {}); } @catch (NSException *e) {}
+        @try { ((void (*)(id, SEL, id))objc_msgSend)(dc, refreshComp, onDone); } @catch (NSException *e) {}
     } else if ([dc respondsToSelector:initFetch]) {
-        @try { ((void (*)(id, SEL, id))objc_msgSend)(dc, initFetch, ^(NSError *err) {}); } @catch (NSException *e) {}
+        @try { ((void (*)(id, SEL, id))objc_msgSend)(dc, initFetch, onDone); } @catch (NSException *e) {}
     }
 }
 
@@ -859,10 +904,10 @@ static void DAITriggerNativeRefreshOnVC(UIViewController *vc, NSInteger depth, B
             }
         }
         id dc = DAIJokerKVC(vc, @"dataController") ?: DAIJokerKVC(vc, @"postWorkDataController");
-        DAISyncWorkDataController(dc, jokerActive, forceResetWorks);
+        DAISyncWorkDataController(dc, jokerActive, forceResetWorks, vc);
     } else {
         id dc = DAIJokerKVC(vc, @"dataController");
-        if (dc) DAISyncWorkDataController(dc, jokerActive, forceResetWorks);
+        if (dc) DAISyncWorkDataController(dc, jokerActive, forceResetWorks, vc);
     }
 
     SEL cfgSel = NSSelectorFromString(@"configWithContext:user:useCache:");
@@ -1236,7 +1281,12 @@ static void DAI_Hook_PullRefreshWithType(id self, SEL _cmd, NSInteger type, id c
 
 static void DAI_Hook_PullScrollWillEndDragging(id self, SEL _cmd, UIScrollView *scrollView, CGPoint velocity, CGPoint *targetContentOffset) {
     if ([DAIJokerProfile isCurrentlyActive] && !gProgrammaticRefresh && [DAIConfig shared].jokerPullRefreshRestore && [scrollView isKindOfClass:[UIScrollView class]]) {
-        if (scrollView.contentOffset.y < -115.0 && DAIViewBelongsToHomeVC(scrollView)) {
+        // CRITICAL: Douyin "我" profile scrollView has a large adjustedContentInset.top (~300pt header)!
+        // Measure TRUE pull-down overshoot past resting top (-adjustedContentInset.top), AND require velocity.y <= 0.1
+        // so swiping UP to scroll down works NEVER triggers restore!
+        CGFloat restingTopY = -scrollView.adjustedContentInset.top;
+        CGFloat pullDownOvershoot = restingTopY - scrollView.contentOffset.y;
+        if (pullDownOvershoot > 90.0 && velocity.y <= 0.1 && DAIViewBelongsToHomeVC(scrollView)) {
             [DAIJokerProfile restoreOriginalProfileWithToast:YES];
         }
     }
