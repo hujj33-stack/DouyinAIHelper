@@ -64,6 +64,7 @@
 
 static NSString * const kDAIJokerTargetKey = @"dai_joker_saved_target_v32";
 static const char kDAIAssocIsMyHomeWorkDCKey = 0;
+static const char kDAIAssocNavTitlePatchedKey = 0;
 static DAIJokerTarget *gActiveJokerTarget = nil;
 static NSString *gAppliedTargetUIDOnHomeVC = nil; // tracks which uid is currently loaded in "我" works grid
 static BOOL gJokerHooksInstalled = NO;
@@ -828,6 +829,327 @@ static void DAIHookMyWorkDCClassIfNeeded(id dc) {
     }
 }
 
+static void DAISyncHomeStickyNavTitle(UIViewController *homeVC) {
+    if (!homeVC || !homeVC.viewIfLoaded) return;
+    id realMe = DAIRealCurrentLoginUser();
+    NSString *realNick = DAIJokerStr(DAIJokerKVC(realMe, @"nickname"));
+    if (realNick.length == 0) return;
+    BOOL active = ([DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget.nickname.length > 0);
+    UIView *root = homeVC.viewIfLoaded;
+    CGFloat maxNavY = root.safeAreaInsets.top + 88.0;
+
+    void (^walk)(UIView *, NSInteger) = nil;
+    __block void (^weakWalk)(UIView *, NSInteger) = nil;
+    walk = ^(UIView *v, NSInteger depth) {
+        if (!v || depth > 6) return;
+        if ([v isKindOfClass:[UILabel class]]) {
+            UILabel *lbl = (UILabel *)v;
+            CGRect r = [lbl convertRect:lbl.bounds toView:root];
+            if (CGRectGetMinY(r) >= -10.0 && CGRectGetMaxY(r) <= maxNavY) {
+                if (active && [lbl.text isEqualToString:realNick]) {
+                    lbl.text = gActiveJokerTarget.nickname;
+                    objc_setAssociatedObject(lbl, &kDAIAssocNavTitlePatchedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                } else if (!active && [objc_getAssociatedObject(lbl, &kDAIAssocNavTitlePatchedKey) boolValue]) {
+                    lbl.text = realNick;
+                    objc_setAssociatedObject(lbl, &kDAIAssocNavTitlePatchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) {
+            if (weakWalk) weakWalk(sub, depth + 1);
+        }
+    };
+    weakWalk = walk;
+    walk(root, 0);
+    weakWalk = nil;
+}
+
+static BOOL DAIIsHomeVCTopVisibleNow(void);
+
+/// Rewrite /aweme/v1/aweme/post/ params ONLY when Joker is active AND the request is asking for realMe's own posts!
+/// NEVER touches feed, comments, IM, search, or other users' profiles!
+static NSDictionary * _Nullable DAIRewriteMyPostWorkParamsIfNeeded(NSString *urlString, NSDictionary * _Nullable params) {
+    if (![DAIJokerProfile isCurrentlyActive] || !gActiveJokerTarget) return params;
+    if (![urlString isKindOfClass:[NSString class]] || ![urlString containsString:@"/aweme/v1/aweme/post"]) {
+        return params;
+    }
+    if (gActiveJokerTarget.secUid.length == 0 && gActiveJokerTarget.uid.length == 0) return params;
+
+    NSString *realUID = DAIRealCurrentUID();
+    NSString *realSecUID = DAIRealCurrentSecUID();
+    NSDictionary *p = [params isKindOfClass:[NSDictionary class]] ? params : @{};
+    NSString *reqSec = DAIJokerStr(p[@"sec_user_id"]);
+    NSString *reqUID = DAIJokerStr(p[@"user_id"]);
+
+    // If explicitly requesting some OTHER user (not realMe), leave 100% untouched!
+    if (reqSec.length > 0 && realSecUID.length > 0 && ![reqSec isEqualToString:realSecUID]) {
+        return params;
+    }
+    if (reqUID.length > 0 && ![reqUID isEqualToString:@"0"] && realUID.length > 0 && ![reqUID isEqualToString:realUID]) {
+        return params;
+    }
+
+    // Confirm this request actually targets realMe (matching realSecUID / realUID, or session-inferred while on "我")
+    BOOL targetsMe = (reqSec.length > 0 && realSecUID.length > 0 && [reqSec isEqualToString:realSecUID]) ||
+                     (reqUID.length > 0 && realUID.length > 0 && [reqUID isEqualToString:realUID]) ||
+                     (reqSec.length == 0 && (reqUID.length == 0 || [reqUID isEqualToString:@"0"]) && (DAIIsHomeVCTopVisibleNow() || gProgrammaticRefresh));
+    if (!targetsMe) return params;
+
+    NSMutableDictionary *mut = [p mutableCopy];
+    if (gActiveJokerTarget.secUid.length > 0) {
+        mut[@"sec_user_id"] = gActiveJokerTarget.secUid;
+    }
+    if (gActiveJokerTarget.uid.length > 0) {
+        mut[@"user_id"] = gActiveJokerTarget.uid;
+    }
+    if (mut[@"source"]) {
+        mut[@"source"] = @"0";
+    }
+    // Ensure a full page (at least 18 works) loads cleanly instead of tiny initial cache batch
+    long long reqCnt = [mut[@"count"] longLongValue];
+    if (reqCnt > 0 && reqCnt < 18) {
+        mut[@"count"] = @(20);
+    }
+    return mut;
+}
+
+static void DAIPatchPostWorkResponsePlayCounts(id resp) {
+    if (!resp || ![DAIJokerProfile isCurrentlyActive]) return;
+    NSArray *list = nil;
+    if ([resp isKindOfClass:[NSDictionary class]]) {
+        id rawList = ((NSDictionary *)resp)[@"aweme_list"];
+        if ([rawList isKindOfClass:[NSArray class]]) list = rawList;
+    } else {
+        id rawList = DAIJokerKVC(resp, @"awemeList") ?: DAIJokerKVC(resp, @"list") ?: DAIJokerKVC(resp, @"dataList");
+        if ([rawList isKindOfClass:[NSArray class]]) list = rawList;
+    }
+    for (id item in list) {
+        if ([item isKindOfClass:[NSDictionary class]]) continue;
+        id stats = DAIJokerKVC(item, @"statistics");
+        if (stats) {
+            long long pc = [DAIJokerKVC(stats, @"playCount") longLongValue];
+            if (pc <= 0) {
+                long long est = DAIJokerEstimatedPlayCountForModel(item);
+                DAIJokerSafeSetKVC(stats, @"playCount", @(est));
+            }
+        }
+    }
+}
+
+static void DAIInstallPostWorkNetworkAndStatsHooks(void) {
+    Class netCls = NSClassFromString(@"AWENetworkService");
+    if (netCls) {
+        // 1. +[AWENetworkService getWithURLString:params:modelClass:completion:]
+        {
+            SEL sel = NSSelectorFromString(@"getWithURLString:params:modelClass:completion:");
+            Method m = class_getClassMethod(netCls, sel);
+            if (m) {
+                __block IMP capturedOrig = method_getImplementation(m);
+                IMP replObj = imp_implementationWithBlock(^id(id selfObj, NSString *url, NSDictionary *params, Class modelCls, id completion) {
+                    NSDictionary *effParams = DAIRewriteMyPostWorkParamsIfNeeded(url, params);
+                    id effComp = completion;
+                    if (effParams != params && completion) {
+                        void (^origCb)(id, id) = [completion copy];
+                        effComp = ^(id resp, id err) {
+                            DAIPatchPostWorkResponsePlayCounts(resp);
+                            if (origCb) origCb(resp, err);
+                        };
+                    }
+                    return capturedOrig ? ((id (*)(id, SEL, id, id, Class, id))capturedOrig)(selfObj, sel, url, effParams, modelCls, effComp) : nil;
+                });
+                IMP actual = DAISafeSwizzle(netCls, sel, YES, '@', "@@@@", replObj);
+                if (actual) {
+                    capturedOrig = actual;
+                } else {
+                    imp_removeBlock(replObj);
+                    IMP replVoid = imp_implementationWithBlock(^(id selfObj, NSString *url, NSDictionary *params, Class modelCls, id completion) {
+                        NSDictionary *effParams = DAIRewriteMyPostWorkParamsIfNeeded(url, params);
+                        id effComp = completion;
+                        if (effParams != params && completion) {
+                            void (^origCb)(id, id) = [completion copy];
+                            effComp = ^(id resp, id err) {
+                                DAIPatchPostWorkResponsePlayCounts(resp);
+                                if (origCb) origCb(resp, err);
+                            };
+                        }
+                        if (capturedOrig) ((void (*)(id, SEL, id, id, Class, id))capturedOrig)(selfObj, sel, url, effParams, modelCls, effComp);
+                    });
+                    IMP actualV = DAISafeSwizzle(netCls, sel, YES, 'v', "@@@@", replVoid);
+                    if (actualV) capturedOrig = actualV; else imp_removeBlock(replVoid);
+                }
+            }
+        }
+
+        // 2. +[AWENetworkService getWithURLString:params:completion:]
+        {
+            SEL sel = NSSelectorFromString(@"getWithURLString:params:completion:");
+            Method m = class_getClassMethod(netCls, sel);
+            if (m) {
+                __block IMP capturedOrig = method_getImplementation(m);
+                IMP replObj = imp_implementationWithBlock(^id(id selfObj, NSString *url, NSDictionary *params, id completion) {
+                    NSDictionary *effParams = DAIRewriteMyPostWorkParamsIfNeeded(url, params);
+                    id effComp = completion;
+                    if (effParams != params && completion) {
+                        void (^origCb)(id, id) = [completion copy];
+                        effComp = ^(id resp, id err) {
+                            DAIPatchPostWorkResponsePlayCounts(resp);
+                            if (origCb) origCb(resp, err);
+                        };
+                    }
+                    return capturedOrig ? ((id (*)(id, SEL, id, id, id))capturedOrig)(selfObj, sel, url, effParams, effComp) : nil;
+                });
+                IMP actual = DAISafeSwizzle(netCls, sel, YES, '@', "@@@", replObj);
+                if (actual) {
+                    capturedOrig = actual;
+                } else {
+                    imp_removeBlock(replObj);
+                    IMP replVoid = imp_implementationWithBlock(^(id selfObj, NSString *url, NSDictionary *params, id completion) {
+                        NSDictionary *effParams = DAIRewriteMyPostWorkParamsIfNeeded(url, params);
+                        id effComp = completion;
+                        if (effParams != params && completion) {
+                            void (^origCb)(id, id) = [completion copy];
+                            effComp = ^(id resp, id err) {
+                                DAIPatchPostWorkResponsePlayCounts(resp);
+                                if (origCb) origCb(resp, err);
+                            };
+                        }
+                        if (capturedOrig) ((void (*)(id, SEL, id, id, id))capturedOrig)(selfObj, sel, url, effParams, effComp);
+                    });
+                    IMP actualV = DAISafeSwizzle(netCls, sel, YES, 'v', "@@@", replVoid);
+                    if (actualV) capturedOrig = actualV; else imp_removeBlock(replVoid);
+                }
+            }
+        }
+
+        // 3. +[AWENetworkService getWithURLString:params:needCommonParams:modelClass:completion:]
+        {
+            SEL sel = NSSelectorFromString(@"getWithURLString:params:needCommonParams:modelClass:completion:");
+            Method m = class_getClassMethod(netCls, sel);
+            if (m) {
+                __block IMP capturedOrig = method_getImplementation(m);
+                IMP replObj = imp_implementationWithBlock(^id(id selfObj, NSString *url, NSDictionary *params, BOOL needCommon, Class modelCls, id completion) {
+                    NSDictionary *effParams = DAIRewriteMyPostWorkParamsIfNeeded(url, params);
+                    id effComp = completion;
+                    if (effParams != params && completion) {
+                        void (^origCb)(id, id) = [completion copy];
+                        effComp = ^(id resp, id err) {
+                            DAIPatchPostWorkResponsePlayCounts(resp);
+                            if (origCb) origCb(resp, err);
+                        };
+                    }
+                    return capturedOrig ? ((id (*)(id, SEL, id, id, BOOL, Class, id))capturedOrig)(selfObj, sel, url, effParams, needCommon, modelCls, effComp) : nil;
+                });
+                IMP actual = DAISafeSwizzle(netCls, sel, YES, '@', "@@B@@", replObj);
+                if (actual) {
+                    capturedOrig = actual;
+                } else {
+                    imp_removeBlock(replObj);
+                }
+            }
+        }
+
+        // 3b. +[AWENetworkService getWithURLString:params:modelClass:responseBlock:completionBlock:]
+        {
+            SEL sel = NSSelectorFromString(@"getWithURLString:params:modelClass:responseBlock:completionBlock:");
+            Method m = class_getClassMethod(netCls, sel);
+            if (m) {
+                __block IMP capturedOrig = method_getImplementation(m);
+                IMP replObj = imp_implementationWithBlock(^id(id selfObj, NSString *url, NSDictionary *params, Class modelCls, id respBlock, id completion) {
+                    NSDictionary *effParams = DAIRewriteMyPostWorkParamsIfNeeded(url, params);
+                    return capturedOrig ? ((id (*)(id, SEL, id, id, Class, id, id))capturedOrig)(selfObj, sel, url, effParams, modelCls, respBlock, completion) : nil;
+                });
+                IMP actual = DAISafeSwizzle(netCls, sel, YES, '@', "@@@@@", replObj);
+                if (actual) {
+                    capturedOrig = actual;
+                } else {
+                    imp_removeBlock(replObj);
+                }
+            }
+        }
+
+        // 4. +[AWENetworkService requestWithRequest:] (catches AWENetworkRequest-based PostWork pagination directly!)
+        {
+            SEL sel = NSSelectorFromString(@"requestWithRequest:");
+            Method m = class_getClassMethod(netCls, sel);
+            if (m) {
+                __block IMP capturedOrig = method_getImplementation(m);
+                IMP replObj = imp_implementationWithBlock(^id(id selfObj, id reqObj) {
+                    if (reqObj && [DAIJokerProfile isCurrentlyActive] && gActiveJokerTarget) {
+                        NSString *u = DAIJokerStr(DAIJokerKVC(reqObj, @"urlString") ?: DAIJokerKVC(reqObj, @"URLString"));
+                        if ([u containsString:@"/aweme/v1/aweme/post"]) {
+                            NSDictionary *origP = DAIJokerKVC(reqObj, @"params");
+                            NSDictionary *effP = DAIRewriteMyPostWorkParamsIfNeeded(u, origP);
+                            if (effP && effP != origP) {
+                                DAIJokerSafeSetKVC(reqObj, @"params", effP);
+                            }
+                            NSString *realSec = DAIRealCurrentSecUID();
+                            NSString *realUID = DAIRealCurrentUID();
+                            NSString *patchedU = u;
+                            if (realSec.length > 0 && gActiveJokerTarget.secUid.length > 0 && [patchedU containsString:realSec]) {
+                                patchedU = [patchedU stringByReplacingOccurrencesOfString:realSec withString:gActiveJokerTarget.secUid];
+                            }
+                            if (realUID.length > 0 && gActiveJokerTarget.uid.length > 0 && [patchedU containsString:realUID]) {
+                                patchedU = [patchedU stringByReplacingOccurrencesOfString:realUID withString:gActiveJokerTarget.uid];
+                            }
+                            if (![patchedU isEqualToString:u]) {
+                                DAIJokerSafeSetKVC(reqObj, @"urlString", patchedU);
+                                DAIJokerSafeSetKVC(reqObj, @"URLString", patchedU);
+                            }
+                        }
+                    }
+                    return capturedOrig ? ((id (*)(id, SEL, id))capturedOrig)(selfObj, sel, reqObj) : nil;
+                });
+                IMP actual = DAISafeSwizzle(netCls, sel, YES, '@', "@", replObj);
+                if (actual) {
+                    capturedOrig = actual;
+                } else {
+                    imp_removeBlock(replObj);
+                }
+            }
+        }
+    }
+
+    // 5. AWEAwemeStatisticsModel -playCount: fill realistic non-zero playCount ONLY when viewing disguised "我"!
+    Class statsCls = NSClassFromString(@"AWEAwemeStatisticsModel");
+    if (statsCls) {
+        SEL pcSel = NSSelectorFromString(@"playCount");
+        Method m = class_getInstanceMethod(statsCls, pcSel);
+        if (m) {
+            __block IMP capturedOrig = method_getImplementation(m);
+            IMP replObj = imp_implementationWithBlock(^id(id selfObj) {
+                id raw = capturedOrig ? ((id (*)(id, SEL))capturedOrig)(selfObj, pcSel) : nil;
+                if ([DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow()) {
+                    long long v = [raw respondsToSelector:@selector(longLongValue)] ? [raw longLongValue] : 0;
+                    if (v <= 0) {
+                        long long digg = [DAIJokerKVC(selfObj, @"diggCount") longLongValue];
+                        NSUInteger jitter = (((uintptr_t)(__bridge void *)selfObj >> 4) % 850) + 140;
+                        long long est = (digg > 0) ? (digg * 16 + (long long)jitter) : (1200 + (long long)jitter);
+                        return @(est);
+                    }
+                }
+                return raw;
+            });
+            IMP actualObj = DAISafeSwizzle(statsCls, pcSel, NO, '@', "", replObj);
+            if (actualObj) {
+                capturedOrig = actualObj;
+            } else {
+                imp_removeBlock(replObj);
+                IMP replInt = imp_implementationWithBlock(^long long(id selfObj) {
+                    long long raw = capturedOrig ? ((long long (*)(id, SEL))capturedOrig)(selfObj, pcSel) : 0;
+                    if (raw <= 0 && [DAIJokerProfile isCurrentlyActive] && DAIIsHomeVCTopVisibleNow()) {
+                        long long digg = [DAIJokerKVC(selfObj, @"diggCount") longLongValue];
+                        NSUInteger jitter = (((uintptr_t)(__bridge void *)selfObj >> 4) % 850) + 140;
+                        return (digg > 0) ? (digg * 16 + (long long)jitter) : (1200 + (long long)jitter);
+                    }
+                    return raw;
+                });
+                IMP actualInt = DAISafeSwizzle(statsCls, pcSel, NO, 'q', "", replInt);
+                if (actualInt) capturedOrig = actualInt; else imp_removeBlock(replInt);
+            }
+        }
+    }
+}
+
 static void DAISyncWorkDataController(id dc, BOOL jokerActive, BOOL forceResetList, UIViewController * _Nullable ownerVC) {
     if (!dc) return;
     NSString *cn = NSStringFromClass([dc class]);
@@ -842,6 +1164,7 @@ static void DAISyncWorkDataController(id dc, BOOL jokerActive, BOOL forceResetLi
         return;
     }
 
+    DAIJokerSafeSetKVC(dc, @"useCache", @NO);
     DAIJokerSafeSetKVC(dc, @"maxCursor", @(0));
     DAIJokerSafeSetKVC(dc, @"minCursor", @(0));
     DAIJokerSafeSetKVC(dc, @"cursor", @(0));
@@ -963,8 +1286,10 @@ static void DAIRefreshNativeHomeProfileWithForceReset(BOOL forceResetWorks) {
             gAppliedTargetUIDOnHomeVC = nil;
         }
         DAITriggerNativeRefreshOnVC(homeVC, 0, forceResetWorks);
+        DAISyncHomeStickyNavTitle(homeVC);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             gProgrammaticRefresh = NO;
+            if (homeVC) DAISyncHomeStickyNavTitle(homeVC);
         });
     });
 }
@@ -1280,14 +1605,19 @@ static void DAI_Hook_PullRefreshWithType(id self, SEL _cmd, NSInteger type, id c
 }
 
 static void DAI_Hook_PullScrollWillEndDragging(id self, SEL _cmd, UIScrollView *scrollView, CGPoint velocity, CGPoint *targetContentOffset) {
-    if ([DAIJokerProfile isCurrentlyActive] && !gProgrammaticRefresh && [DAIConfig shared].jokerPullRefreshRestore && [scrollView isKindOfClass:[UIScrollView class]]) {
-        // CRITICAL: Douyin "我" profile scrollView has a large adjustedContentInset.top (~300pt header)!
-        // Measure TRUE pull-down overshoot past resting top (-adjustedContentInset.top), AND require velocity.y <= 0.1
-        // so swiping UP to scroll down works NEVER triggers restore!
-        CGFloat restingTopY = -scrollView.adjustedContentInset.top;
-        CGFloat pullDownOvershoot = restingTopY - scrollView.contentOffset.y;
-        if (pullDownOvershoot > 90.0 && velocity.y <= 0.1 && DAIViewBelongsToHomeVC(scrollView)) {
-            [DAIJokerProfile restoreOriginalProfileWithToast:YES];
+    if ([DAIJokerProfile isCurrentlyActive] && !gProgrammaticRefresh && [scrollView isKindOfClass:[UIScrollView class]]) {
+        if ([DAIConfig shared].jokerPullRefreshRestore) {
+            // CRITICAL: Douyin "我" profile scrollView has a large adjustedContentInset.top (~300pt header)!
+            // Measure TRUE pull-down overshoot past resting top (-adjustedContentInset.top), AND require velocity.y <= 0.1
+            // so swiping UP to scroll down works NEVER triggers restore!
+            CGFloat restingTopY = -scrollView.adjustedContentInset.top;
+            CGFloat pullDownOvershoot = restingTopY - scrollView.contentOffset.y;
+            if (pullDownOvershoot > 90.0 && velocity.y <= 0.1 && DAIViewBelongsToHomeVC(scrollView)) {
+                [DAIJokerProfile restoreOriginalProfileWithToast:YES];
+            }
+        }
+        if ([DAIJokerProfile isCurrentlyActive] && gLastHomeVC) {
+            DAISyncHomeStickyNavTitle(gLastHomeVC);
         }
     }
     if (gOrig_PullScrollWillEndDragging) {
@@ -1430,8 +1760,9 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     if (workCellCls) {
         gOrig_WorkCellConfig = DAISafeSwizzle(workCellCls, NSSelectorFromString(@"configCell:index:model:"), NO, 'v', "@q@", (IMP)DAI_Hook_WorkCellConfig);
     }
-    // NOTE: We intentionally DO NOT swizzle AWENetworkService or TTHttpRequestChromium globally
-    // so Douyin's video feed, refresh, comments, IM, and Follow Cleaner remain 100% untouched!
+
+    // 5. Scoped /aweme/v1/aweme/post/ param redirect (ONLY when Joker is active & requesting realMe's posts!) + playCount fill
+    DAIInstallPostWorkNetworkAndStatsHooks();
 }
 
 + (void)syncWithConfig {
