@@ -8,6 +8,7 @@
 #import "DAIJokerProfile.h"
 #import "DAIPlaybackEnhance.h"
 #import "DAIRecallGuard.h"
+#import "DAILongPressInjector.h"
 
 @interface DAIGestureBridge : NSObject
 + (instancetype)shared;
@@ -54,6 +55,7 @@
             [DAIJokerProfile install];
             [DAIPlaybackEnhance install];
             [DAIRecallGuard installIfEnabled];
+            [DAILongPressInjector install];
         });
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification

@@ -1,8 +1,8 @@
 Package: com.hujianjian.douyinhelper
 Name: 虎渐渐抖音助手
-Version: 1.0.0
+Version: 1.0.1
 Architecture: iphoneos-arm64
-Description: 虎渐渐抖音助手 v1.0.0 首个正式版（适配抖音 40.6.0）：零启动卡顿、八大实测可用模块——① 作品详细数据卡片（播放量/点赞/评论/收藏/分享/下载量/发布属地与时间/抖音号/UID/secUID/作品与主页链接/一键下载原画与保存头像）；② 播放与刷视频增强；③ 私信防撤回与琥珀档案馆；④ 无水印解析与保存；⑤ AI 视频分析助手；⑥ 关注僵尸/停更号清理；⑦ 免权限 Shazam 一键识曲；⑧ 原生 UI 变身小丑主页模拟。零 CydiaSubstrate 依赖。
+Description: 虎渐渐抖音助手 v1.0.1（适配抖音 40.6.0）：新增视频长按菜单顶部快捷卡片（一键获取作品数据/无水印保存/原声识曲/AI 分析/打开助手）与新版内置使用说明；集齐作品详细数据、播放增强、私信防撤回、无水印保存、AI 分析、关注清理、一键识曲、变身小丑八大实测模块。零 CydiaSubstrate 依赖。
 Maintainer: 虎渐渐
 Author: 虎渐渐
 Section: Tweaks

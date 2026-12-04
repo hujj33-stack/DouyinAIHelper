@@ -1,8 +1,8 @@
-# 🐯 虎渐渐抖音助手 · HuJianJian Douyin Helper (v1.0.0)
+# 🐯 虎渐渐抖音助手 · HuJianJian Douyin Helper (v1.0.1)
 
 [![iOS](https://img.shields.io/badge/iOS-14.0%2B-blue.svg)](https://www.apple.com/ios/)
 [![Platform](https://img.shields.io/badge/Package-Rootless%20%7C%20Sideload-F59E0B.svg)](#installation)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-F59E0B.svg)](https://github.com/hujj33-stack/DouyinAIHelper/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.0.1-F59E0B.svg)](https://github.com/hujj33-stack/DouyinAIHelper/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)](#disclaimer)
 
 **虎渐渐抖音助手 (HuJianJian Douyin Helper)** 是一款面向 iOS **抖音 40.6.0** 的开源全能增强插件，采用原创**温暖活力琥珀炭黑（Warm Amber Charcoal）**控制面板，100% 纯 Objective-C Runtime 编写（**零 `CydiaSubstrate` 依赖、0ms 异步冷启动、零全局网络劫持**），同时支持 **无根越狱（`.deb`）** 与 **免越狱自签侧载（`.dylib`）**。
@@ -11,7 +11,9 @@
 
 ---
 
-## 八大实测核心模块（抖音设置 → 虎渐渐抖音助手 · 或任意界面三指双击）
+## 八大实测核心模块（长按视频菜单 · 抖音设置 · 或任意界面三指双击）
+
+> **v1.0.1 新增 · 长按视频快捷卡片**：刷视频时直接**长按视频画面**，在弹出菜单最上方（「推荐 / 转发到日常 / 合拍」上方）即可一键调用：**获取作品数据 / 无水印保存视频与图集 / 识别当前原声音乐 / AI 分析当前视频 / 打开虎渐渐助手**，无需常驻悬浮球也能一步直达。
 
 ### 1. 作品详细数据面板（播放 / 点赞 / 属地 / 主页链接）
 纯按需弹出、零后台 Hook，可在视频右侧悬浮球菜单（**📊 作品详细数据**）或琥珀面板首页一键查看：
@@ -62,7 +64,7 @@
 3. 打开抖音阅读一次性使用须知，进入 **抖音设置 → 虎渐渐抖音助手**（或任意页面 **三指双击**）即可按需开启功能。
 
 ### 无根越狱（`.deb`）
-1. 在 [**Releases 页面**](https://github.com/hujj33-stack/DouyinAIHelper/releases/latest) 下载 **`com.hujianjian.douyinhelper_1.0.0_iphoneos-arm64.deb`**。
+1. 在 [**Releases 页面**](https://github.com/hujj33-stack/DouyinAIHelper/releases/latest) 下载 **`com.hujianjian.douyinhelper_1.0.1_iphoneos-arm64.deb`**。
 2. 通过 **Sileo / Zebra** 直接安装即可。
 
 ---

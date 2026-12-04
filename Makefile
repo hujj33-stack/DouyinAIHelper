@@ -4,7 +4,7 @@ TARGET := iphone:clang:latest:14.0
 
 include $(THEOS)/makefiles/common.mk
 
-DAI_VERSION := 1.0.0
+DAI_VERSION := 1.0.1
 DAI_BUILD_TIME := $(shell TZ=Asia/Shanghai date '+%Y-%m-%d_%H:%M')
 
 TWEAK_NAME = HuJianJianDouyinHelper
@@ -26,7 +26,8 @@ HuJianJianDouyinHelper_FILES = Tweak.xm \
 	Sources/DAIPlaybackEnhance.m \
 	Sources/DAIRecallGuard.m \
 	Sources/DAIMediaSaver.m \
-	Sources/DAIWorkInspector.m
+	Sources/DAIWorkInspector.m \
+	Sources/DAILongPressInjector.m
 
 HuJianJianDouyinHelper_CFLAGS = -fobjc-arc -ISources -Wno-deprecated-declarations \
 	-DDAI_VERSION=\"$(DAI_VERSION)\" \
