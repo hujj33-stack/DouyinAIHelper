@@ -1,0 +1,132 @@
+name: Build DouyinAIHelper Rootless Deb
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      reset_history_v1:
+        description: "Reset git history to 1 clean v1.0.0 commit, delete old releases/tags/runs, and publish v1.0.0"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Clean legacy unused files & reset git history to clean v1.0.0
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reset_history_v1 == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          git config user.name "hujj33-stack"
+          git config user.email "hujj33-stack@users.noreply.github.com"
+
+          # 1. Remove any legacy unused source files that are no longer compiled
+          rm -f Sources/DAIConfirmGuard.h Sources/DAIConfirmGuard.m Sources/DAISocialPrivacy.h Sources/DAISocialPrivacy.m
+
+          # 2. Delete all previous GitHub Releases & remote Tags
+          for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName'); do
+            echo "Deleting old release: $tag"
+            gh release delete "$tag" --yes --cleanup-tag || true
+          done
+          for rtag in $(git ls-remote --tags origin | awk '{print $2}' | sed 's|refs/tags/||' | grep -v '\^{}$'); do
+            echo "Deleting leftover remote tag: $rtag"
+            git push origin ":refs/tags/$rtag" || true
+          done
+
+          # 3. Squash entire git history into 1 pristine orphan commit on main
+          # Note: .github/workflows/build.yml is unchanged so GITHUB_TOKEN allows force push!
+          git checkout --orphan clean_v1_0_0
+          git add -A
+          git commit -m "v1.0.0: 虎渐渐抖音助手 首个正式版（适配抖音 40.6.0）"
+          git push origin clean_v1_0_0:main --force
+
+          # 4. Clean up previous workflow runs in Actions tab (skip current run)
+          CURRENT_RUN_ID="${{ github.run_id }}"
+          for rid in $(gh api --paginate "repos/${{ github.repository }}/actions/runs?per_page=100" -q '.workflow_runs[].id'); do
+            if [ "$rid" != "$CURRENT_RUN_ID" ]; then
+              gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$rid" || true
+            fi
+          done
+
+      - name: Install Theos (Official Installer with SDK fallback)
+        env:
+          CI: "true"
+        run: |
+          THEOS_DIR="$HOME/theos"
+          echo "THEOS=$THEOS_DIR" >> "$GITHUB_ENV"
+          echo "$THEOS_DIR/bin" >> "$GITHUB_PATH"
+          export THEOS="$THEOS_DIR"
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" < /dev/null || true
+          if [ -z "$(ls -d "$THEOS_DIR/sdks"/*.sdk 2>/dev/null)" ]; then
+            echo "Fallback: cloning theos/sdks directly via git..."
+            rm -rf "$THEOS_DIR/sdks"
+            git clone --depth 1 https://github.com/theos/sdks.git "$THEOS_DIR/sdks"
+          fi
+          ls -la "$THEOS_DIR/sdks"
+
+      - name: Build rootless deb package
+        run: |
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          mkdir -p dist
+          cp packages/*.deb dist/
+          STAGED_DYLIB=".theos/_/var/jb/Library/MobileSubstrate/DynamicLibraries/HuJianJianDouyinHelper.dylib"
+          if [ -f "$STAGED_DYLIB" ]; then
+            cp "$STAGED_DYLIB" dist/HuJianJianDouyinHelper.dylib
+          else
+            DYLIB_PATH="$(find .theos/obj -name 'HuJianJianDouyinHelper.dylib' -not -path '*.dSYM*' | head -n 1)"
+            if [ -n "$DYLIB_PATH" ]; then
+              cp "$DYLIB_PATH" dist/HuJianJianDouyinHelper.dylib
+            fi
+          fi
+          ls -la dist/
+          file dist/HuJianJianDouyinHelper.dylib || true
+
+      - name: Upload built deb and dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: DouyinAIHelper-rootless
+          path: dist/*
+
+      - name: Publish clean v1.0.0 GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reset_history_v1 == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat << 'EOF' > release_notes.md
+          ## 🐯 虎渐渐抖音助手 v1.0.0 首个正式版（适配抖音 40.6.0）
+
+          纯 Objective-C Runtime 原创编写，**零 `CydiaSubstrate` 依赖、0ms 异步冷启动、零全局网络劫持**，支持 **免越狱自签侧载（`.dylib`）** 与 **无根越狱（`.deb`）**。后续版本将从 `v1.0.1`、`v1.0.2` 起按小版本递增迭代。
+
+          ### 八大实测可用模块（抖音设置 → 虎渐渐抖音助手 · 或三指双击呼出）
+          1. **作品详细数据面板**：一键查看播放量、点赞、评论、收藏、分享、下载量、获取时间、作品 ID、完整文案、发布属地与时间、作者抖音号 / UID / secUID、作品链接与**作者主页链接**；支持保存高清头像、一键复制全部信息、顶部一键**下载原画**（自动识别视频与全量图集）。
+          2. **播放与刷视频增强**：原生自动连播下一条、默认倍速（1.25x / 1.5x / 2.0x）、首页沉浸全屏（透明底栏）、防双指误触缩放清屏、首页推荐流过滤广告/直播/低赞（内置 40.6.0 挂载自检）。
+          3. **私信防撤回与琥珀档案馆**：关闭时 0 挂载，开启后采用无锁静态 `IMP` 严格透传正常私信；对方撤回时保留原气泡、贴琥珀「已防撤回」徽章、顶部提示并本地归档最近 100 条撤回记录。
+          4. **无水印解析与保存**：按需保存高清无水印视频、全量图集、原声音乐、高清头像、文案与纯净无追踪链接。
+          5. **AI 视频分析助手**：支持 Gemini / GPT / DeepSeek 全系模型，含新手 Key 指南、自由缩放悬浮卡片、追问与 30 条本地历史笔记。
+          6. **关注僵尸 / 停更号清理**：原生登录识别，自动排除互关密友，安全间隔批量取关。
+          7. **“创作的原声”一键识曲**：免权限 Shazam 声纹识曲，支持直跳网易云 / QQ 音乐 / Apple Music。
+          8. **“变身小丑”本机主页模拟**：100% 原生「我」UI 渲染替换，已补全播放量显示、下拉刷新默认不退出变身。
+
+          ### 安装方式
+          - **免越狱自签侧载**：下载下方 **`HuJianJianDouyinHelper.dylib`**，使用轻松签 / 全能签 / SIGNFIX / TrollStore / Sideloadly 注入干净的 **抖音 40.6.0 IPA** 签名安装即可。
+          - **无根越狱**：下载下方 **`com.hujianjian.douyinhelper_1.0.0_iphoneos-arm64.deb`**，通过 Sileo / Zebra 安装。
+          EOF
+          gh release create v1.0.0 dist/* \
+            --target main \
+            --title "虎渐渐抖音助手 v1.0.0 首个正式版（适配抖音 40.6.0）" \
+            --notes-file release_notes.md \
+            --latest
