@@ -1,5 +1,6 @@
 #import "DAIJokerProfile.h"
 #import "DAIConfig.h"
+#import "DAITheme.h"
 #import "DAIVideoExtractor.h"
 #import "DAISafeHook.h"
 #import "DAILongPressInjector.h"
@@ -596,7 +597,7 @@ static UIView *DAIFindCoverBannerHostView(UIView *root, NSInteger depth) {
 
 static void DAIShowQuickJokerButtonOnProfileVC(UIViewController * _Nullable profileVC) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!profileVC || !profileVC.viewIfLoaded) {
+        if (!profileVC || !profileVC.viewIfLoaded || ![DAIConfig shared].jokerEnabled || ![DAIConfig shared].hasAcceptedJokerDisclaimer) {
             [gQuickJokerButton removeFromSuperview];
             gQuickJokerButton.hidden = YES;
             return;
@@ -970,7 +971,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
 }
 
 + (BOOL)isCurrentlyActive {
-    return [DAIConfig shared].jokerEnabled && gActiveJokerTarget != nil;
+    return [DAIConfig shared].hasAcceptedJokerDisclaimer && [DAIConfig shared].jokerEnabled && gActiveJokerTarget != nil;
 }
 
 + (nullable NSString *)activeTargetSummary {
@@ -995,6 +996,13 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
 + (void)triggerFromCurrentScreenAuthor {
     UIViewController *topVC = [DAIVideoExtractor topMostViewController];
     if (!topVC) return;
+    if (![DAIConfig shared].hasAcceptedJokerDisclaimer) {
+        [self presentDisclaimerGateFromViewController:topVC onAccepted:^{
+            [DAIConfig shared].jokerEnabled = YES;
+            [self triggerFromCurrentScreenAuthor];
+        }];
+        return;
+    }
 
     id liveUser = DAIExtractUserModelFromVC(gLastOtherProfileVC) ?: DAIExtractUserModelFromVC(topVC);
     if (liveUser) {
@@ -1028,6 +1036,13 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
 
 + (void)promptTargetInputFromViewController:(UIViewController *)presenter onActivated:(nullable void (^)(void))onActivated {
     if (!presenter) return;
+    if (![DAIConfig shared].hasAcceptedJokerDisclaimer) {
+        [self presentDisclaimerGateFromViewController:presenter onAccepted:^{
+            [DAIConfig shared].jokerEnabled = YES;
+            [self promptTargetInputFromViewController:presenter onActivated:onActivated];
+        }];
+        return;
+    }
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🤡 变身小丑 · 选择目标主页"
                                                                 message:@"输入目标账号的抖音号，或粘贴对方个人主页分享链接（本机原生 UI 渲染替换，不影响真实账号）："
                                                          preferredStyle:UIAlertControllerStyleAlert];
@@ -1211,6 +1226,204 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     NSTextCheckingResult *m2 = [rx2 firstMatchInString:urlStr options:0 range:NSMakeRange(0, urlStr.length)];
     if (m2 && m2.numberOfRanges > 1) return [[urlStr substringWithRange:[m2 rangeAtIndex:1]] stringByRemovingPercentEncoding] ?: @"";
     return @"";
+}
+
+#pragma mark - Mandatory Typed Compliance Gate for Joker Mode (v1.0.2)
+
++ (void)presentDisclaimerGateFromViewController:(UIViewController *)presenter onAccepted:(nullable void (^)(void))onAccepted {
+    if (!presenter) return;
+    if ([DAIConfig shared].hasAcceptedJokerDisclaimer) {
+        if (onAccepted) onAccepted();
+        return;
+    }
+
+    NSString * const requiredPhrase = @"我已知晓小丑模式仅限本机娱乐，严禁冒充他人，一切后果自负";
+
+    UIViewController *gateVC = [[UIViewController alloc] init];
+    gateVC.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    gateVC.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    gateVC.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [DAITheme canvasBg];
+    card.layer.cornerRadius = 20.0;
+    card.layer.borderWidth = 1.1;
+    card.layer.borderColor = [[DAITheme coralDanger] colorWithAlphaComponent:0.65].CGColor;
+    card.clipsToBounds = YES;
+    [gateVC.view addSubview:card];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:gateVC.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:gateVC.view.centerYAnchor constant:-24.0],
+        [card.widthAnchor constraintEqualToAnchor:gateVC.view.widthAnchor multiplier:0.90],
+        [card.widthAnchor constraintLessThanOrEqualToConstant:380.0]
+    ]];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10.0;
+    [card addSubview:stack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:18.0],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16.0],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0]
+    ]];
+
+    UILabel *titleLbl = [[UILabel alloc] init];
+    titleLbl.text = @"🤡 「变身小丑」专项免责确认";
+    titleLbl.font = [UIFont boldSystemFontOfSize:17.5];
+    titleLbl.textColor = [DAITheme amberLightText];
+    titleLbl.textAlignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:titleLbl];
+
+    UILabel *warnLbl = [[UILabel alloc] init];
+    warnLbl.numberOfLines = 0;
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineSpacing = 4.0;
+    NSString *body = @"1. 本功能仅在当前设备界面展示层模拟目标主页视觉效果，绝不修改服务器真实账号资料或他人所见页面；\n"
+                     @"2. 仅供个人正当娱乐、测试与学习研究，严禁利用截图或录屏冒充他人身份、误导他人、进行欺骗、诈骗、交易背书或任何违法违规行为；\n"
+                     @"3. 使用本功能所引发的一切法律责任、平台风控后果及纠纷均由使用者本人独立承担，插件作者不承担任何责任；\n"
+                     @"4. 未完成下方手动确认仅锁定「变身小丑」功能，插件其他全部功能（作品数据、长按菜单、无水印保存、防撤回、AI 分析等）均可正常使用。";
+    warnLbl.attributedText = [[NSAttributedString alloc] initWithString:body attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:12.8],
+        NSForegroundColorAttributeName: [DAITheme primaryText],
+        NSParagraphStyleAttributeName: ps
+    }];
+    [stack addArrangedSubview:warnLbl];
+
+    UIView *phraseBox = [[UIView alloc] init];
+    phraseBox.backgroundColor = [[DAITheme coralDanger] colorWithAlphaComponent:0.12];
+    phraseBox.layer.cornerRadius = 10.0;
+    phraseBox.layer.borderWidth = 0.8;
+    phraseBox.layer.borderColor = [[DAITheme coralDanger] colorWithAlphaComponent:0.45].CGColor;
+
+    UILabel *phraseLbl = [[UILabel alloc] init];
+    phraseLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    phraseLbl.numberOfLines = 0;
+    phraseLbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    phraseLbl.textColor = [DAITheme coralDanger];
+    phraseLbl.text = [NSString stringWithFormat:@"请完整手动输入下方确认语句（需阅读满 10 秒）：\n%@", requiredPhrase];
+    [phraseBox addSubview:phraseLbl];
+    [NSLayoutConstraint activateConstraints:@[
+        [phraseLbl.topAnchor constraintEqualToAnchor:phraseBox.topAnchor constant:8],
+        [phraseLbl.bottomAnchor constraintEqualToAnchor:phraseBox.bottomAnchor constant:-8],
+        [phraseLbl.leadingAnchor constraintEqualToAnchor:phraseBox.leadingAnchor constant:10],
+        [phraseLbl.trailingAnchor constraintEqualToAnchor:phraseBox.trailingAnchor constant:-10]
+    ]];
+    [stack addArrangedSubview:phraseBox];
+
+    UITextField *tf = [[UITextField alloc] init];
+    tf.backgroundColor = [DAITheme cardBg];
+    tf.textColor = [DAITheme primaryText];
+    tf.font = [UIFont systemFontOfSize:13.5];
+    tf.layer.cornerRadius = 10.0;
+    tf.layer.borderWidth = 1.0;
+    tf.layer.borderColor = [DAITheme cardBorder].CGColor;
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"在此逐字输入上方红色确认语句…" attributes:@{
+        NSForegroundColorAttributeName: [DAITheme secondaryText]
+    }];
+    [tf.heightAnchor constraintEqualToConstant:40.0].active = YES;
+    [stack addArrangedSubview:tf];
+
+    UILabel *hintLbl = [[UILabel alloc] init];
+    hintLbl.font = [UIFont systemFontOfSize:11.5];
+    hintLbl.textColor = [DAITheme secondaryText];
+    hintLbl.textAlignment = NSTextAlignmentCenter;
+    hintLbl.text = @"需等待倒计时结束并逐字匹配上方声明后方可解锁";
+    [stack addArrangedSubview:hintLbl];
+
+    UIButton *confirmBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    confirmBtn.backgroundColor = [DAITheme amberAccent];
+    [confirmBtn setTitleColor:[UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0] forState:UIControlStateNormal];
+    confirmBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5];
+    confirmBtn.layer.cornerRadius = 12.0;
+    confirmBtn.enabled = NO;
+    confirmBtn.alpha = 0.42;
+    [confirmBtn setTitle:@"请先阅读声明 (10秒)" forState:UIControlStateNormal];
+    [confirmBtn.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    [stack addArrangedSubview:confirmBtn];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [cancelBtn setTitle:@"暂不使用小丑模式（不影响其他功能）" forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[DAITheme secondaryText] forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:13.0];
+    [cancelBtn.heightAnchor constraintEqualToConstant:32.0].active = YES;
+    [stack addArrangedSubview:cancelBtn];
+
+    __block NSInteger secondsLeft = 10;
+    __block NSTimer *timer = nil;
+    __weak UIViewController *weakGate = gateVC;
+    __weak UITextField *weakTF = tf;
+    __weak UIButton *weakConfirm = confirmBtn;
+    __weak UILabel *weakHint = hintLbl;
+
+    void (^refreshState)(void) = ^{
+        NSString *entered = [(weakTF.text ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        BOOL matched = [entered isEqualToString:requiredPhrase];
+        BOOL ready = (secondsLeft <= 0 && matched);
+        weakConfirm.enabled = ready;
+        weakConfirm.alpha = ready ? 1.0 : 0.42;
+        if (secondsLeft > 0) {
+            [weakConfirm setTitle:[NSString stringWithFormat:@"请先仔细阅读 (%ld秒)", (long)secondsLeft] forState:UIControlStateNormal];
+        } else if (!matched) {
+            [weakConfirm setTitle:@"请完整输入上方确认语句" forState:UIControlStateNormal];
+        } else {
+            [weakConfirm setTitle:@"✅ 我已知晓并解锁「变身小丑」" forState:UIControlStateNormal];
+        }
+        if (entered.length == 0) {
+            weakHint.textColor = [DAITheme secondaryText];
+            weakHint.text = @"需等待倒计时结束并逐字匹配上方声明后方可解锁";
+        } else if (matched) {
+            weakHint.textColor = [DAITheme emeraldAccent];
+            weakHint.text = secondsLeft > 0 ? @"✅ 语句已匹配，等待阅读倒计时结束即可确认" : @"✅ 校验通过，可点击下方按钮解锁";
+        } else {
+            weakHint.textColor = [DAITheme coralDanger];
+            weakHint.text = [NSString stringWithFormat:@"尚未完全匹配（已输入 %lu / %lu 字，请核对标点）", (unsigned long)entered.length, (unsigned long)requiredPhrase.length];
+        }
+    };
+
+    // Observe text field changes via NotificationCenter (clean block without extra helper class!)
+    __block id textObs = [[NSNotificationCenter defaultCenter] addObserverForName:UITextFieldTextDidChangeNotification
+                                                                           object:tf
+                                                                            queue:[NSOperationQueue mainQueue]
+                                                                       usingBlock:^(NSNotification * _Nonnull note) {
+        refreshState();
+    }];
+
+    // Button actions via tiny associated block targets (iOS 14 safe via UIAction!)
+    [confirmBtn addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+        if (timer) { [timer invalidate]; timer = nil; }
+        if (textObs) { [[NSNotificationCenter defaultCenter] removeObserver:textObs]; textObs = nil; }
+        [DAIConfig shared].hasAcceptedJokerDisclaimer = YES;
+        [weakGate dismissViewControllerAnimated:YES completion:^{
+            if (onAccepted) onAccepted();
+        }];
+    }] forControlEvents:UIControlEventTouchUpInside];
+
+    [cancelBtn addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+        if (timer) { [timer invalidate]; timer = nil; }
+        if (textObs) { [[NSNotificationCenter defaultCenter] removeObserver:textObs]; textObs = nil; }
+        [weakGate dismissViewControllerAnimated:YES completion:nil];
+    }] forControlEvents:UIControlEventTouchUpInside];
+
+    timer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull t) {
+        secondsLeft--;
+        if (secondsLeft <= 0) {
+            secondsLeft = 0;
+            [t invalidate];
+            timer = nil;
+        }
+        refreshState();
+    }];
+
+    [presenter presentViewController:gateVC animated:YES completion:nil];
 }
 
 @end

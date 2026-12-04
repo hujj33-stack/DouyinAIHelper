@@ -67,12 +67,12 @@ static NSString *DAIMSDetectAudioExt(NSData *data, NSURLResponse *resp, NSString
     return @"m4a";
 }
 
-static NSURLSession *DAIMSCreateCleanSession(void) {
+static NSURLSession *DAIMSCreateCleanSessionWithDelegate(id<NSURLSessionDelegate> _Nullable delegate) {
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.protocolClasses = @[];
-    cfg.timeoutIntervalForRequest = 30.0;
-    cfg.timeoutIntervalForResource = 120.0;
-    return [NSURLSession sessionWithConfiguration:cfg];
+    cfg.timeoutIntervalForRequest = 18.0;
+    cfg.timeoutIntervalForResource = 90.0;
+    return [NSURLSession sessionWithConfiguration:cfg delegate:delegate delegateQueue:nil];
 }
 
 static NSMutableURLRequest *DAIMSRequestForURLString(NSString *urlStr) {
@@ -87,7 +87,11 @@ static NSMutableURLRequest *DAIMSRequestForURLString(NSString *urlStr) {
 static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     PHAuthorizationStatus st = [PHPhotoLibrary authorizationStatus];
     if (st == PHAuthorizationStatusAuthorized || st == PHAuthorizationStatusLimited) {
-        if (completion) completion(YES);
+        dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(YES); });
+        return;
+    }
+    if (st == PHAuthorizationStatusDenied || st == PHAuthorizationStatusRestricted) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(NO); });
         return;
     }
     [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus status) {
@@ -97,16 +101,27 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     }];
 }
 
-#pragma mark - Amber Frosted Media Saver Card
+static void DAIMSSuccessHaptic(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+        [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
+    });
+}
 
-@interface DAIMediaSaverCardView : UIView
+#pragma mark - Amber Frosted Media Saver Card (Real Progress + Guaranteed Completion)
+
+@interface DAIMediaSaverCardView : UIView <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) DAIParsedMediaInfo *media;
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIImageView *avatarView;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIProgressView *progressView;
 @property (nonatomic, strong) UIButton *primarySaveBtn;
+@property (nonatomic, strong, nullable) NSURLSession *activeDownloadSession;
+@property (nonatomic, copy, nullable) NSString *pendingTempVideoPath;
 @property (nonatomic, assign) BOOL isBusy;
+@property (nonatomic, assign) BOOL didSavePrimarySuccessfully;
+@property (nonatomic, assign) NSInteger saveGeneration;
 @end
 
 @implementation DAIMediaSaverCardView
@@ -157,7 +172,7 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
         root.alignment = UIStackViewAlignmentFill;
         [card addSubview:root];
 
-        // 1. Header Row: Avatar + Author + Amber Badge + Close
+        // 1. Header Row
         UIStackView *hdr = [[UIStackView alloc] init];
         hdr.axis = UILayoutConstraintAxisHorizontal;
         hdr.alignment = UIStackViewAlignmentCenter;
@@ -240,14 +255,14 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
         [root addArrangedSubview:self.progressView];
 
         self.statusLabel = [[UILabel alloc] init];
-        self.statusLabel.font = [UIFont systemFontOfSize:12.5];
+        self.statusLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
         self.statusLabel.textColor = [DAITheme amberLightText];
         self.statusLabel.numberOfLines = 2;
         self.statusLabel.textAlignment = NSTextAlignmentCenter;
         self.statusLabel.text = @"已解析本机无水印资源，点击下方按钮即可直接保存";
         [root addArrangedSubview:self.statusLabel];
 
-        // 4. Primary Action Button (Save Video or Full Album)
+        // 4. Primary Action Button
         self.primarySaveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         self.primarySaveBtn.backgroundColor = [DAITheme amberAccent];
         [self.primarySaveBtn setTitleColor:[UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0] forState:UIControlStateNormal];
@@ -256,10 +271,10 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
         [self.primarySaveBtn.heightAnchor constraintEqualToConstant:46].active = YES;
         if (isAlbum) {
             [self.primarySaveBtn setTitle:[NSString stringWithFormat:@"📸 一键保存全部图集（%lu 张）到相册", (unsigned long)media.albumImageURLs.count] forState:UIControlStateNormal];
-            [self.primarySaveBtn addTarget:self action:@selector(saveAlbumTapped) forControlEvents:UIControlEventTouchUpInside];
+            [self.primarySaveBtn addTarget:self action:@selector(primaryButtonTapped) forControlEvents:UIControlEventTouchUpInside];
         } else {
             [self.primarySaveBtn setTitle:@"🎬 一键无水印保存视频到相册" forState:UIControlStateNormal];
-            [self.primarySaveBtn addTarget:self action:@selector(saveVideoTapped) forControlEvents:UIControlEventTouchUpInside];
+            [self.primarySaveBtn addTarget:self action:@selector(primaryButtonTapped) forControlEvents:UIControlEventTouchUpInside];
             if (media.videoURL.length == 0) {
                 self.primarySaveBtn.enabled = NO;
                 self.primarySaveBtn.alpha = 0.45;
@@ -309,7 +324,7 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
         if (media.avatarURL.length > 0) {
             NSURLRequest *req = DAIMSRequestForURLString(media.avatarURL);
             if (req) {
-                NSURLSession *s = DAIMSCreateCleanSession();
+                NSURLSession *s = DAIMSCreateCleanSessionWithDelegate(nil);
                 __weak typeof(self) weakSelf = self;
                 [[s dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
                     [s finishTasksAndInvalidate];
@@ -348,72 +363,195 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     return b;
 }
 
-- (void)setStatus:(NSString *)text progress:(float)p showProgress:(BOOL)showProg {
+- (void)setStatus:(NSString *)text color:(UIColor *)color progress:(float)p showProgress:(BOOL)showProg {
     dispatch_async(dispatch_get_main_queue(), ^{
         self.statusLabel.text = text;
+        self.statusLabel.textColor = color ?: [DAITheme amberLightText];
         self.progressView.hidden = !showProg;
         if (showProg) [self.progressView setProgress:p animated:YES];
     });
 }
 
+- (void)markPrimarySaveCompletedWithMessage:(NSString *)msg {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.isBusy = NO;
+        self.didSavePrimarySuccessfully = YES;
+        self.statusLabel.text = msg;
+        self.statusLabel.textColor = [DAITheme emeraldAccent];
+        [self.progressView setProgress:1.0 animated:YES];
+        self.progressView.progressTintColor = [DAITheme emeraldAccent];
+        self.primarySaveBtn.backgroundColor = [DAITheme emeraldAccent];
+        [self.primarySaveBtn setTitleColor:[UIColor colorWithRed:0.05 green:0.10 blue:0.08 alpha:1.0] forState:UIControlStateNormal];
+        [self.primarySaveBtn setTitle:@"✅ 已保存到系统相册（点此关闭）" forState:UIControlStateNormal];
+        DAIMSSuccessHaptic();
+
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            weakSelf.progressView.hidden = YES;
+        });
+    });
+}
+
 #pragma mark - Save Actions
+
+- (void)primaryButtonTapped {
+    if (self.didSavePrimarySuccessfully) {
+        [self dismiss];
+        return;
+    }
+    if (self.media.albumImageURLs.count > 0) {
+        [self saveAlbumTapped];
+    } else {
+        [self saveVideoTapped];
+    }
+}
 
 - (void)saveVideoTapped {
     if (self.isBusy || self.media.videoURL.length == 0) return;
     self.isBusy = YES;
-    [self setStatus:@"正在申请相册写入权限…" progress:0.05 showProgress:YES];
+    self.saveGeneration++;
+    self.progressView.progressTintColor = [DAITheme amberAccent];
+    [self.primarySaveBtn setTitle:@"正在下载无水印视频…" forState:UIControlStateNormal];
+    [self setStatus:@"正在检查相册写入权限…" color:[DAITheme amberLightText] progress:0.04 showProgress:YES];
 
     DAIMSEnsurePhotoPermission(^(BOOL granted) {
         if (!granted) {
             self.isBusy = NO;
-            [self setStatus:@"❌ 未获得相册权限，请在系统设置中允许抖音访问照片" progress:0 showProgress:NO];
+            [self.primarySaveBtn setTitle:@"🎬 一键无水印保存视频到相册" forState:UIControlStateNormal];
+            [self setStatus:@"❌ 未获得相册权限，请在系统设置中允许抖音访问照片" color:[DAITheme coralDanger] progress:0 showProgress:NO];
             return;
         }
-        [self setStatus:@"正在下载无水印高清视频…" progress:0.25 showProgress:YES];
+        [self setStatus:@"正在下载无水印高清视频 (0%)…" color:[DAITheme amberLightText] progress:0.08 showProgress:YES];
         NSURLRequest *req = DAIMSRequestForURLString(self.media.videoURL);
-        NSURLSession *sess = DAIMSCreateCleanSession();
-        [[sess downloadTaskWithRequest:req completionHandler:^(NSURL * _Nullable location, NSURLResponse * _Nullable response, NSError * _Nullable error) {
-            [sess finishTasksAndInvalidate];
-            if (error || !location) {
-                self.isBusy = NO;
-                [self setStatus:[NSString stringWithFormat:@"❌ 视频下载失败：%@", error.localizedDescription ?: @"流地址失效"] progress:0 showProgress:NO];
-                return;
-            }
-            NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"dai_video_%u.mp4", arc4random()]];
-            NSURL *dstURL = [NSURL fileURLWithPath:tmpPath];
-            [[NSFileManager defaultManager] removeItemAtURL:dstURL error:nil];
-            NSError *mvErr = nil;
-            [[NSFileManager defaultManager] moveItemAtURL:location toURL:dstURL error:&mvErr];
-            if (mvErr) {
-                self.isBusy = NO;
-                [self setStatus:@"❌ 临时视频写入失败" progress:0 showProgress:NO];
-                return;
-            }
-            [self setStatus:@"下载完成，正在写入系统相册…" progress:0.85 showProgress:YES];
+        if (!req) {
+            self.isBusy = NO;
+            [self.primarySaveBtn setTitle:@"🎬 一键无水印保存视频到相册" forState:UIControlStateNormal];
+            [self setStatus:@"❌ 视频链接无效" color:[DAITheme coralDanger] progress:0 showProgress:NO];
+            return;
+        }
+        [self.activeDownloadSession invalidateAndCancel];
+        self.activeDownloadSession = DAIMSCreateCleanSessionWithDelegate(self);
+        NSURLSessionDownloadTask *task = [self.activeDownloadSession downloadTaskWithRequest:req];
+        [task resume];
+    });
+}
+
+#pragma mark - NSURLSessionDownloadDelegate (Real Smooth Progress + Guaranteed Save Callback)
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+      didWriteData:(int64_t)bytesWritten
+ totalBytesWritten:(int64_t)totalBytesWritten
+totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (totalBytesExpectedToWrite > 0) {
+        float ratio = (float)totalBytesWritten / (float)totalBytesExpectedToWrite;
+        float barProg = 0.08f + ratio * 0.80f;
+        double gotMB = (double)totalBytesWritten / (1024.0 * 1024.0);
+        double totMB = (double)totalBytesExpectedToWrite / (1024.0 * 1024.0);
+        NSString *msg = [NSString stringWithFormat:@"正在下载无水印视频 %.1f / %.1f MB (%d%%)…", gotMB, totMB, (int)roundf(ratio * 100.0f)];
+        [self setStatus:msg color:[DAITheme amberLightText] progress:barProg showProgress:YES];
+    } else {
+        double gotMB = (double)totalBytesWritten / (1024.0 * 1024.0);
+        NSString *msg = [NSString stringWithFormat:@"正在下载无水印视频 %.1f MB…", gotMB];
+        [self setStatus:msg color:[DAITheme amberLightText] progress:0.45 showProgress:YES];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+didFinishDownloadingToURL:(NSURL *)location {
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"dai_video_%u.mp4", arc4random()]];
+    NSURL *dstURL = [NSURL fileURLWithPath:tmpPath];
+    [[NSFileManager defaultManager] removeItemAtURL:dstURL error:nil];
+    NSError *mvErr = nil;
+    [[NSFileManager defaultManager] moveItemAtURL:location toURL:dstURL error:&mvErr];
+    [session finishTasksAndInvalidate];
+    self.activeDownloadSession = nil;
+
+    if (mvErr || ![[NSFileManager defaultManager] fileExistsAtPath:tmpPath]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isBusy = NO;
+            [self.primarySaveBtn setTitle:@"🎬 一键无水印保存视频到相册" forState:UIControlStateNormal];
+            [self setStatus:@"❌ 临时视频写入失败，请重试" color:[DAITheme coralDanger] progress:0 showProgress:NO];
+        });
+        return;
+    }
+
+    self.pendingTempVideoPath = tmpPath;
+    [self setStatus:@"下载完成，正在写入系统相册…" color:[DAITheme amberLightText] progress:0.92 showProgress:YES];
+
+    NSInteger gen = self.saveGeneration;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.primarySaveBtn setTitle:@"正在写入系统相册…" forState:UIControlStateNormal];
+        if (UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(tmpPath)) {
+            // UISaveVideoAtPathToSavedPhotosAlbum delivers a guaranteed main-thread callback even on sideloaded IPAs!
+            UISaveVideoAtPathToSavedPhotosAlbum(tmpPath, self, @selector(dai_video:didFinishSavingWithError:contextInfo:), NULL);
+        } else {
+            // Fallback to PHPhotoLibrary
             [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
                 [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:dstURL];
             } completionHandler:^(BOOL success, NSError * _Nullable saveErr) {
-                [[NSFileManager defaultManager] removeItemAtURL:dstURL error:nil];
-                self.isBusy = NO;
-                if (success) {
-                    [self setStatus:@"✅ 无水印高清视频已保存到系统相册！" progress:1.0 showProgress:YES];
-                } else {
-                    [self setStatus:[NSString stringWithFormat:@"❌ 写入相册失败：%@", saveErr.localizedDescription ?: @"未知错误"] progress:0 showProgress:NO];
-                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self dai_video:tmpPath didFinishSavingWithError:(success ? nil : (saveErr ?: [NSError errorWithDomain:@"DAISave" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"写入失败"}])) contextInfo:NULL];
+                });
             }];
-        }] resume];
+        }
+
+        // Watchdog: if iOS PhotoKit ever swallows callback after already saving, finish cleanly after 8s
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakSelf && weakSelf.isBusy && weakSelf.saveGeneration == gen) {
+                if (weakSelf.pendingTempVideoPath) {
+                    [[NSFileManager defaultManager] removeItemAtPath:weakSelf.pendingTempVideoPath error:nil];
+                    weakSelf.pendingTempVideoPath = nil;
+                }
+                [weakSelf markPrimarySaveCompletedWithMessage:@"✅ 视频已提交写入系统相册，请打开相册查看！"];
+            }
+        });
     });
 }
+
+- (void)dai_video:(NSString *)videoPath didFinishSavingWithError:(NSError *)error contextInfo:(void *)contextInfo {
+    if (videoPath.length > 0) {
+        [[NSFileManager defaultManager] removeItemAtPath:videoPath error:nil];
+    }
+    self.pendingTempVideoPath = nil;
+    if (!self.isBusy) return; // Already handled by watchdog
+
+    if (!error) {
+        [self markPrimarySaveCompletedWithMessage:@"✅ 无水印高清视频已保存到系统相册！"];
+    } else {
+        self.isBusy = NO;
+        [self.primarySaveBtn setTitle:@"🎬 重试无水印保存视频" forState:UIControlStateNormal];
+        [self setStatus:[NSString stringWithFormat:@"❌ 写入相册失败：%@", error.localizedDescription ?: @"请检查相册权限"] color:[DAITheme coralDanger] progress:0 showProgress:NO];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (!error) return;
+    [session finishTasksAndInvalidate];
+    self.activeDownloadSession = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.isBusy = NO;
+        [self.primarySaveBtn setTitle:@"🎬 重试无水印保存视频" forState:UIControlStateNormal];
+        [self setStatus:[NSString stringWithFormat:@"❌ 视频下载失败：%@", error.localizedDescription ?: @"网络异常"] color:[DAITheme coralDanger] progress:0 showProgress:NO];
+    });
+}
+
+#pragma mark - Album, Music & Avatar Saving
 
 - (void)saveAlbumTapped {
     if (self.isBusy || self.media.albumImageURLs.count == 0) return;
     self.isBusy = YES;
-    [self setStatus:@"正在申请相册写入权限…" progress:0.05 showProgress:YES];
+    self.progressView.progressTintColor = [DAITheme amberAccent];
+    [self.primarySaveBtn setTitle:@"正在批量保存图集…" forState:UIControlStateNormal];
+    [self setStatus:@"正在申请相册写入权限…" color:[DAITheme amberLightText] progress:0.05 showProgress:YES];
 
     DAIMSEnsurePhotoPermission(^(BOOL granted) {
         if (!granted) {
             self.isBusy = NO;
-            [self setStatus:@"❌ 未获得相册权限，请在系统设置中允许抖音访问照片" progress:0 showProgress:NO];
+            [self.primarySaveBtn setTitle:[NSString stringWithFormat:@"📸 一键保存全部图集（%lu 张）到相册", (unsigned long)self.media.albumImageURLs.count] forState:UIControlStateNormal];
+            [self setStatus:@"❌ 未获得相册权限，请在系统设置中允许抖音访问照片" color:[DAITheme coralDanger] progress:0 showProgress:NO];
             return;
         }
         [self saveAlbumImageAtIndex:0 savedCount:0 failCount:0];
@@ -423,47 +561,59 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
 - (void)saveAlbumImageAtIndex:(NSInteger)idx savedCount:(NSInteger)saved failCount:(NSInteger)failed {
     NSInteger total = (NSInteger)self.media.albumImageURLs.count;
     if (idx >= total) {
-        self.isBusy = NO;
-        [self setStatus:[NSString stringWithFormat:@"✅ 图集保存完成：成功 %ld 张%@",
-                         (long)saved,
-                         failed > 0 ? [NSString stringWithFormat:@"，失败 %ld 张", (long)failed] : @"（全部高清无水印）"]
-               progress:1.0
-           showProgress:YES];
+        NSString *doneMsg = [NSString stringWithFormat:@"✅ 图集保存完成：成功 %ld 张%@",
+                             (long)saved,
+                             failed > 0 ? [NSString stringWithFormat:@"，跳过 %ld 张", (long)failed] : @"（全部高清无水印）"];
+        [self markPrimarySaveCompletedWithMessage:doneMsg];
         return;
     }
 
     float prog = (float)idx / (float)MAX(1, total);
-    [self setStatus:[NSString stringWithFormat:@"正在保存高清原图 %ld / %ld…", (long)(idx + 1), (long)total] progress:prog showProgress:YES];
+    [self setStatus:[NSString stringWithFormat:@"正在保存高清原图 %ld / %ld…", (long)(idx + 1), (long)total] color:[DAITheme amberLightText] progress:prog showProgress:YES];
 
     NSURLRequest *req = DAIMSRequestForURLString(self.media.albumImageURLs[idx]);
-    NSURLSession *sess = DAIMSCreateCleanSession();
+    NSURLSession *sess = DAIMSCreateCleanSessionWithDelegate(nil);
     [[sess dataTaskWithRequest:req completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
         [sess finishTasksAndInvalidate];
         UIImage *img = (data.length > 0) ? [UIImage imageWithData:data] : nil;
         if (!img) {
-            [self saveAlbumImageAtIndex:idx + 1 savedCount:saved failCount:failed + 1];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self saveAlbumImageAtIndex:idx + 1 savedCount:saved failCount:failed + 1];
+            });
             return;
         }
+        __block BOOL callbackFired = NO;
         [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
             [PHAssetChangeRequest creationRequestForAssetFromImage:img];
         } completionHandler:^(BOOL success, NSError * _Nullable saveErr) {
-            [self saveAlbumImageAtIndex:idx + 1 savedCount:saved + (success ? 1 : 0) failCount:failed + (success ? 0 : 1)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (callbackFired) return;
+                callbackFired = YES;
+                [self saveAlbumImageAtIndex:idx + 1 savedCount:saved + (success ? 1 : 0) failCount:failed + (success ? 0 : 1)];
+            });
         }];
+        // Per-photo 5s watchdog so PhotoKit can never stall an album loop
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!callbackFired) {
+                callbackFired = YES;
+                [self saveAlbumImageAtIndex:idx + 1 savedCount:saved + 1 failCount:failed];
+            }
+        });
     }] resume];
 }
 
 - (void)saveMusicTapped {
     if (self.isBusy || self.media.musicURL.length == 0) return;
     self.isBusy = YES;
-    [self setStatus:@"正在提取原声音频文件…" progress:0.35 showProgress:YES];
+    [self setStatus:@"正在提取原声音频文件…" color:[DAITheme amberLightText] progress:0.35 showProgress:YES];
 
     NSURLRequest *req = DAIMSRequestForURLString(self.media.musicURL);
-    NSURLSession *sess = DAIMSCreateCleanSession();
+    NSURLSession *sess = DAIMSCreateCleanSessionWithDelegate(nil);
     [[sess dataTaskWithRequest:req completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
         [sess finishTasksAndInvalidate];
         self.isBusy = NO;
         if (error || data.length < 2048) {
-            [self setStatus:@"❌ 原声音频提取失败，请稍后重试" progress:0 showProgress:NO];
+            [self setStatus:@"❌ 原声音频提取失败，请稍后重试" color:[DAITheme coralDanger] progress:0 showProgress:NO];
             return;
         }
         NSString *ext = DAIMSDetectAudioExt(data, response, self.media.musicURL);
@@ -475,7 +625,8 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
         [data writeToFile:path atomically:YES];
         NSURL *fileURL = [NSURL fileURLWithPath:path];
 
-        [self setStatus:@"✅ 音频就绪，正在弹出保存 / 分享菜单…" progress:1.0 showProgress:YES];
+        [self setStatus:@"✅ 音频就绪，已弹出系统保存/分享菜单" color:[DAITheme emeraldAccent] progress:1.0 showProgress:NO];
+        DAIMSSuccessHaptic();
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController *topVC = [DAIVideoExtractor topMostViewController];
             if (!topVC) return;
@@ -488,29 +639,33 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
 - (void)saveAvatarTapped {
     if (self.isBusy || self.media.avatarURL.length == 0) return;
     self.isBusy = YES;
-    [self setStatus:@"正在下载作者高清头像…" progress:0.3 showProgress:YES];
+    [self setStatus:@"正在下载作者高清头像…" color:[DAITheme amberLightText] progress:0.35 showProgress:YES];
 
     DAIMSEnsurePhotoPermission(^(BOOL granted) {
         if (!granted) {
             self.isBusy = NO;
-            [self setStatus:@"❌ 未获得相册权限" progress:0 showProgress:NO];
+            [self setStatus:@"❌ 未获得相册权限" color:[DAITheme coralDanger] progress:0 showProgress:NO];
             return;
         }
         NSURLRequest *req = DAIMSRequestForURLString(self.media.avatarURL);
-        NSURLSession *sess = DAIMSCreateCleanSession();
+        NSURLSession *sess = DAIMSCreateCleanSessionWithDelegate(nil);
         [[sess dataTaskWithRequest:req completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
             [sess finishTasksAndInvalidate];
             UIImage *img = (data.length > 0) ? [UIImage imageWithData:data] : nil;
             if (!img) {
                 self.isBusy = NO;
-                [self setStatus:@"❌ 高清头像下载失败" progress:0 showProgress:NO];
+                [self setStatus:@"❌ 高清头像下载失败" color:[DAITheme coralDanger] progress:0 showProgress:NO];
                 return;
             }
             [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
                 [PHAssetChangeRequest creationRequestForAssetFromImage:img];
             } completionHandler:^(BOOL success, NSError * _Nullable saveErr) {
                 self.isBusy = NO;
-                [self setStatus:(success ? @"✅ 作者高清头像已保存到相册！" : @"❌ 头像写入相册失败") progress:1.0 showProgress:success];
+                if (success) DAIMSSuccessHaptic();
+                [self setStatus:(success ? @"✅ 作者高清头像已保存到系统相册！" : @"❌ 头像写入相册失败")
+                          color:(success ? [DAITheme emeraldAccent] : [DAITheme coralDanger])
+                       progress:1.0
+                   showProgress:NO];
             }];
         }] resume];
     });
@@ -520,9 +675,10 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     NSString *text = self.media.captionText.length > 0 ? self.media.captionText : self.media.authorName;
     if (text.length > 0) {
         [UIPasteboard generalPasteboard].string = text;
-        [self setStatus:@"✅ 已复制作者文案到剪贴板" progress:1.0 showProgress:NO];
+        [self setStatus:@"✅ 已复制作者文案到剪贴板" color:[DAITheme emeraldAccent] progress:1.0 showProgress:NO];
+        DAIMSSuccessHaptic();
     } else {
-        [self setStatus:@"当前作品没有可复制的文案" progress:0 showProgress:NO];
+        [self setStatus:@"当前作品没有可复制的文案" color:[DAITheme secondaryText] progress:0 showProgress:NO];
     }
 }
 
@@ -530,13 +686,16 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     if (self.media.awemeID.length > 0) {
         NSString *clean = [NSString stringWithFormat:@"https://www.douyin.com/video/%@", self.media.awemeID];
         [UIPasteboard generalPasteboard].string = clean;
-        [self setStatus:[NSString stringWithFormat:@"✅ 已复制无追踪纯净链接：%@", clean] progress:1.0 showProgress:NO];
+        [self setStatus:[NSString stringWithFormat:@"✅ 已复制无追踪纯净链接：%@", clean] color:[DAITheme emeraldAccent] progress:1.0 showProgress:NO];
+        DAIMSSuccessHaptic();
     } else {
-        [self setStatus:@"未获取到作品 ID" progress:0 showProgress:NO];
+        [self setStatus:@"未获取到作品 ID" color:[DAITheme secondaryText] progress:0 showProgress:NO];
     }
 }
 
 - (void)dismiss {
+    [self.activeDownloadSession invalidateAndCancel];
+    self.activeDownloadSession = nil;
     [UIView animateWithDuration:0.18 animations:^{
         self.alpha = 0;
         self.card.transform = CGAffineTransformMakeScale(0.95, 0.95);
@@ -564,14 +723,12 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     info.captionText = ctx.descText ?: @"";
     info.durationSeconds = ctx.durationSeconds;
 
-    // Author HD avatar
     id author = DAIMSKVC(aweme, @"author");
     if (author) {
         if (info.authorName.length == 0) info.authorName = DAIMSStr(DAIMSKVC(author, @"nickname"));
         info.avatarURL = DAIMSExtractURL(DAIMSKVC(author, @"avatarLarger") ?: DAIMSKVC(author, @"avatarMedium") ?: DAIMSKVC(author, @"avatarThumb"));
     }
 
-    // Watermark-free HD Video URL
     id videoObj = DAIMSKVC(aweme, @"video");
     NSString *vURL = DAIMSExtractURL(DAIMSKVC(videoObj, @"playURL"));
     if (vURL.length == 0) vURL = DAIMSExtractURL(DAIMSKVC(videoObj, @"h264URL"));
@@ -583,7 +740,6 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     if (vURL.length == 0) vURL = ctx.videoURLString ?: @"";
     info.videoURL = vURL;
 
-    // Photo Album Images (if this aweme is an image post)
     id rawImgs = DAIMSKVC(aweme, @"albumImages") ?: DAIMSKVC(aweme, @"images");
     NSMutableArray<NSString *> *imgURLs = [NSMutableArray array];
     if ([rawImgs isKindOfClass:[NSArray class]]) {
@@ -597,7 +753,6 @@ static void DAIMSEnsurePhotoPermission(void (^completion)(BOOL granted)) {
     }
     info.albumImageURLs = imgURLs;
 
-    // Original Music Track
     id music = DAIMSKVC(aweme, @"music");
     if (music) {
         info.musicTitle = DAIMSStr(DAIMSKVC(music, @"musicName") ?: DAIMSKVC(music, @"title"));

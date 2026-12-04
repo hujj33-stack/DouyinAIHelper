@@ -9,6 +9,8 @@ static NSString * const kDAIMusicAuddTokenKey        = @"dai_v31_music_audd_toke
 static NSString * const kDAIJokerEnabledKey          = @"dai_v31_joker_enabled";
 static NSString * const kDAIJokerAutoRestoreKey      = @"dai_v31_joker_auto_restore";
 static NSString * const kDAIJokerPullRestoreKey      = @"dai_v40_joker_pull_restore";
+static NSString * const kDAIJokerDisclaimerKey       = @"dai_v102_joker_disclaimer_accepted";
+static NSString * const kDAIWorkParserEndpointKey    = @"dai_v102_work_parser_endpoint";
 
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
 static NSString * const kDAIPlaybackDefaultRateKey   = @"dai_v44_playback_default_rate";
@@ -222,6 +224,20 @@ static NSString *DAISanitizeKey(NSString *s) {
     return [[self defaults] boolForKey:kDAIJokerPullRestoreKey]; // default NO so scrolling/refreshing works won't exit Joker!
 }
 - (void)setJokerPullRefreshRestore:(BOOL)v { [[self defaults] setBool:v forKey:kDAIJokerPullRestoreKey]; }
+
+- (BOOL)hasAcceptedJokerDisclaimer {
+    return [[self defaults] boolForKey:kDAIJokerDisclaimerKey];
+}
+- (void)setHasAcceptedJokerDisclaimer:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIJokerDisclaimerKey];
+}
+
+- (NSString *)workParserEndpoint {
+    return [[self defaults] stringForKey:kDAIWorkParserEndpointKey] ?: @"";
+}
+- (void)setWorkParserEndpoint:(NSString *)url {
+    [[self defaults] setObject:DAITrim(url) forKey:kDAIWorkParserEndpointKey];
+}
 
 #pragma mark - v4.4 Verified Playback & Feed Enhancements
 

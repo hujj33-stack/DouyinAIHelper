@@ -1068,8 +1068,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         sw.onTintColor = DAIAccentTeal();
         if (indexPath.row == 0) {
             c.textLabel.text = @"启用「变身小丑」与他人主页快捷按钮";
-            c.detailTextLabel.text = @"开启后浏览任意他人主页时封面右上角出现 🤡 变身按钮";
-            sw.on = cfg.jokerEnabled;
+            c.detailTextLabel.text = cfg.hasAcceptedJokerDisclaimer
+                ? @"已通过免责确认 · 浏览他人主页封面右上角出现 🤡 变身按钮"
+                : @"首次开启需先阅读 10 秒并手动输入免责确认语句（不影响其他功能）";
+            sw.on = cfg.jokerEnabled && cfg.hasAcceptedJokerDisclaimer;
             [sw addTarget:self action:@selector(toggleJoker:) forControlEvents:UIControlEventValueChanged];
         } else if (indexPath.row == 1) {
             c.textLabel.text = @"「我」主页下拉刷新自动恢复";
@@ -1102,6 +1104,16 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     return c;
 }
 - (void)toggleJoker:(UISwitch *)sw {
+    if (sw.on && ![DAIConfig shared].hasAcceptedJokerDisclaimer) {
+        [sw setOn:NO animated:YES];
+        __weak typeof(self) weakSelf = self;
+        [DAIJokerProfile presentDisclaimerGateFromViewController:self onAccepted:^{
+            [DAIConfig shared].jokerEnabled = YES;
+            [DAIJokerProfile syncWithConfig];
+            [weakSelf.tableView reloadData];
+        }];
+        return;
+    }
     [DAIConfig shared].jokerEnabled = sw.on;
     [DAIJokerProfile syncWithConfig];
 }
@@ -1472,6 +1484,62 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @end
 
+#pragma mark - 7.5 Version Changelog (历史更新说明)
+
+@interface DAIChangelogViewController : DAIAmberBaseTableViewController
+@property (nonatomic, strong) NSArray<NSDictionary *> *releases;
+@end
+
+@implementation DAIChangelogViewController
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"历史更新说明";
+    self.releases = @[
+        @{
+            @"version": @"v1.0.2 · 当前内测版",
+            @"body": @"• 修复私信防撤回拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题（全面兼容 40.6.0 TableView/CollectionView/ReusableCommonCell 多层模型、实时刷新可见气泡并增强明暗双主题对比度）\n"
+                     @"• 修复长按视频面板使用一次后，刷下一个视频长按无法再次弹出的状态锁问题（改用抖音原生面板关闭方法 + 自动复位 isLongPressPanelShowing）\n"
+                     @"• 修复无水印解析保存完成但进度条卡住不提示的问题，升级真实下载进度显示（MB/%）、相册写入看门狗与成功绿标+震动反馈\n"
+                     @"• 「作品详细数据」新增自定义外部解析接口支持（兼容 DY778 格式 https://xxx/api?url=），填入后可查询精确播放量\n"
+                     @"• 「变身小丑」新增 10 秒强制阅读 + 逐字手动输入免责确认语句门禁（未确认仅锁定小丑模式，其余七大功能完全正常）\n"
+                     @"• 完善全插件免责声明，并新增内置「历史更新说明」页面"
+        },
+        @{
+            @"version": @"v1.0.1",
+            @"body": @"• 新增视频长按菜单顶部快捷卡片（「推荐 / 转发到日常 / 合拍」正上方），一键调用获取作品数据、无水印保存、原声识曲、AI 分析视频、打开虎渐渐助手（关闭悬浮球也能用）\n"
+                     @"• 全面重写插件内置「使用说明」，补充三大快捷入口与八大核心模块完整教程"
+        },
+        @{
+            @"version": @"v1.0.0 · 首个正式版",
+            @"body": @"• 全新温暖活力琥珀炭黑（Warm Amber Charcoal）控制面板，纯 Objective-C Runtime 编写，零 CydiaSubstrate 依赖、0ms 异步冷启动\n"
+                     @"• 集齐八大实测可用核心模块：作品详细数据卡片（含主页链接）、播放与刷视频增强（40.6.0 实证精准适配 + 挂载自检）、私信防撤回与琥珀档案馆（关闭 0 挂载、开启无锁透传正常私信）、无水印解析与保存、AI 多模型视频分析助手、关注僵尸/停更号清理、免权限 Shazam 一键识曲、原生 UI 变身小丑主页模拟"
+        }
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.releases.count; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.releases[section][@"version"]; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.numberOfLines = 0;
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineSpacing = 5.0;
+    cell.textLabel.attributedText = [[NSAttributedString alloc] initWithString:self.releases[indexPath.section][@"body"] attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:13.5],
+        NSForegroundColorAttributeName: [DAITheme primaryText],
+        NSParagraphStyleAttributeName: ps
+    }];
+    return cell;
+}
+
+@end
+
 #pragma mark - 8. About Plugin (关于插件)
 
 @interface DAIAboutViewController : DAIAmberBaseTableViewController
@@ -1496,7 +1564,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 4;
-    if (section == 1) return 2;
+    if (section == 1) return 3;
     return 1;
 }
 
@@ -1531,15 +1599,20 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if (indexPath.row == 0) {
-            cell.textLabel.text = @"使用须知";
-            cell.detailTextLabel.text = @"查看免责声明与开源协议说明";
+            cell.textLabel.text = @"使用须知与免责声明";
+            cell.detailTextLabel.text = @"查看完整免责声明、合规条款与开源说明";
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"doc.text.fill", DAIAccentTeal());
-        } else {
+        } else if (indexPath.row == 1) {
             cell.textLabel.text = @"使用说明";
             cell.detailTextLabel.text = @"长按视频菜单、八大核心功能与常见问题教程";
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"book.fill", [UIColor systemIndigoColor]);
+        } else {
+            cell.textLabel.text = @"历史更新说明";
+            cell.detailTextLabel.text = @"查看 v1.0.0 以来每次有效版本迭代记录";
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            cell.imageView.image = DAISymbolImage(@"clock.arrow.circlepath", [DAITheme emeraldAccent]);
         }
         return cell;
     }
@@ -1575,8 +1648,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         if (indexPath.row == 0) {
             UIWindow *win = self.view.window ?: [DAIVideoExtractor activeKeyWindow];
             if (win) [DAINoticeView showInWindow:win fromSettings:YES onDismiss:nil];
-        } else {
+        } else if (indexPath.row == 1) {
             [self.navigationController pushViewController:[[DAIUsageGuideViewController alloc] init] animated:YES];
+        } else {
+            [self.navigationController pushViewController:[[DAIChangelogViewController alloc] init] animated:YES];
         }
         return;
     }
@@ -1692,7 +1767,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 8 : 3;
+    return section == 0 ? 8 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1764,10 +1839,20 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     cell.textLabel.textColor = [DAITheme primaryText];
     cell.detailTextLabel.textColor = [DAITheme secondaryText];
     if (indexPath.row == 0) {
+        cell.textLabel.text = @"自定义作品解析接口";
+        cell.detailTextLabel.text = ([DAIConfig shared].workParserEndpoint.length > 0) ? @"已配置" : @"未配置（查播放量）";
+        cell.detailTextLabel.textColor = ([DAIConfig shared].workParserEndpoint.length > 0) ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
+        cell.imageView.image = DAISymbolImage(@"link.circle.fill", [DAITheme amberAccent]);
+    } else if (indexPath.row == 1) {
         cell.textLabel.text = @"使用说明";
         cell.imageView.image = DAISymbolImage(@"book.fill", [DAITheme amberAccent]);
-    } else if (indexPath.row == 1) {
-        cell.textLabel.text = @"关于插件";
+    } else if (indexPath.row == 2) {
+        cell.textLabel.text = @"历史更新说明";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]];
+        cell.detailTextLabel.textColor = [DAITheme emeraldAccent];
+        cell.imageView.image = DAISymbolImage(@"clock.arrow.circlepath", [DAITheme emeraldAccent]);
+    } else if (indexPath.row == 3) {
+        cell.textLabel.text = @"关于插件与免责声明";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]];
         cell.detailTextLabel.textColor = [DAITheme amberLightText];
         cell.imageView.image = DAISymbolImage(@"info.circle.fill", [DAITheme amberAccent]);
@@ -1810,8 +1895,30 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     }
 
     if (indexPath.row == 0) {
-        [self.navigationController pushViewController:[[DAIUsageGuideViewController alloc] init] animated:YES];
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"自定义作品解析接口"
+                                                                    message:@"用于「作品详细数据」查询非本人视频的精确播放量，兼容 DY778 格式（如 https://example/api?url=）。留空则仅使用本地数据。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"https://example/api?url=";
+            tf.text = [DAIConfig shared].workParserEndpoint;
+            tf.keyboardType = UIKeyboardTypeURL;
+            tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        }];
+        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [al addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            [DAIConfig shared].workParserEndpoint = @"";
+            [self.tableView reloadData];
+        }]];
+        [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [DAIConfig shared].workParserEndpoint = al.textFields.firstObject.text ?: @"";
+            [self.tableView reloadData];
+        }]];
+        [self presentViewController:al animated:YES completion:nil];
     } else if (indexPath.row == 1) {
+        [self.navigationController pushViewController:[[DAIUsageGuideViewController alloc] init] animated:YES];
+    } else if (indexPath.row == 2) {
+        [self.navigationController pushViewController:[[DAIChangelogViewController alloc] init] animated:YES];
+    } else if (indexPath.row == 3) {
         [self.navigationController pushViewController:[[DAIAboutViewController alloc] init] animated:YES];
     } else {
         [self dismissViewControllerAnimated:YES completion:^{

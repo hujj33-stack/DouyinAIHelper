@@ -10,6 +10,7 @@
 #import "DAIFloatingCard.h"
 #import "DAIApiClient.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 static const NSInteger kDAILongPressHeaderTag = 948811;
 static BOOL gDAILongPressInstalled = NO;
@@ -158,12 +159,85 @@ static void DAILPTriggerAIAnalysisDirectly(void) {
     return self;
 }
 
+static void DAILPResetDouyinLongPressStateFlags(void) {
+    UIWindow *win = [DAIVideoExtractor activeKeyWindow];
+    if (!win || !win.rootViewController) return;
+    NSMutableArray<UIViewController *> *queue = [NSMutableArray arrayWithObject:win.rootViewController];
+    SEL setShowing = NSSelectorFromString(@"setIsLongPressPanelShowing:");
+    NSInteger visited = 0;
+    while (queue.count > 0 && visited < 80) {
+        UIViewController *vc = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+        if ([vc respondsToSelector:setShowing]) {
+            @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(vc, setShowing, NO); } @catch (NSException *e) {}
+        }
+        SEL getInter = NSSelectorFromString(@"currentInteractionController");
+        if ([vc respondsToSelector:getInter]) {
+            @try {
+                id inter = ((id (*)(id, SEL))objc_msgSend)(vc, getInter);
+                if (inter && [inter respondsToSelector:setShowing]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(inter, setShowing, NO);
+                }
+            } @catch (NSException *e) {}
+        }
+        if (vc.childViewControllers.count > 0) [queue addObjectsFromArray:vc.childViewControllers];
+        if (vc.presentedViewController && ![queue containsObject:vc.presentedViewController]) {
+            [queue addObject:vc.presentedViewController];
+        }
+    }
+}
+
+static BOOL DAILPTryNativePanelDismiss(id target, void (^onDone)(void)) {
+    if (!target) return NO;
+    // Try Douyin's own LongPressPanel dismiss methods first so AWELongPressPanelManager resets cleanly!
+    for (NSString *selName in @[@"dismissWithAnimation:completion:",
+                                @"dismissPanelWithAnimated:completion:",
+                                @"dismissLongPressPanelWithAnimated:completion:",
+                                @"dismissAnimated:completion:",
+                                @"closePanelWithAnimated:completion:"]) {
+        SEL s = NSSelectorFromString(selName);
+        if ([target respondsToSelector:s]) {
+            @try {
+                ((void (*)(id, SEL, BOOL, id))objc_msgSend)(target, s, YES, onDone);
+                return YES;
+            } @catch (NSException *e) {}
+        }
+    }
+    for (NSString *selName in @[@"dismissWithCompletion:", @"closePanelWithCompletion:"]) {
+        SEL s = NSSelectorFromString(selName);
+        if ([target respondsToSelector:s]) {
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(target, s, onDone);
+                return YES;
+            } @catch (NSException *e) {}
+        }
+    }
+    for (NSString *selName in @[@"dismissPanel", @"p_dismiss", @"closePanel", @"dismiss"]) {
+        SEL s = NSSelectorFromString(selName);
+        if ([target respondsToSelector:s]) {
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(target, s);
+                if (onDone) onDone();
+                return YES;
+            } @catch (NSException *e) {}
+        }
+    }
+    return NO;
+}
+
 - (void)handleRowTapped:(DAILongPressMenuRowButton *)sender {
     DAILongPressActionType act = sender.actionType;
     UIViewController *panel = self.hostPanelVC;
 
+    __block BOOL actionFired = NO;
     void (^runAction)(void) = ^{
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (actionFired) return;
+        actionFired = YES;
+        // Always reset Douyin's internal isLongPressPanelShowing flags so subsequent videos can long-press again!
+        DAILPResetDouyinLongPressStateFlags();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.24 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DAILPResetDouyinLongPressStateFlags();
             switch (act) {
                 case DAILongPressActionWorkData:
                     [DAIWorkInspector presentForCurrentVideo];
@@ -184,17 +258,53 @@ static void DAILPTriggerAIAnalysisDirectly(void) {
         });
     };
 
-    // Dismiss the long-press panel cleanly before presenting our card
-    UIViewController *toDismiss = panel;
-    while (toDismiss.parentViewController && !toDismiss.presentingViewController) {
-        toDismiss = toDismiss.parentViewController;
+    // 1. Prefer Douyin's own panel dismiss chain (panel -> parent -> manager) so internal state resets natively!
+    NSMutableArray *candidates = [NSMutableArray array];
+    if (panel) [candidates addObject:panel];
+    UIViewController *p = panel.parentViewController;
+    while (p) {
+        [candidates addObject:p];
+        p = p.parentViewController;
     }
-    if (toDismiss && toDismiss.presentingViewController) {
-        [toDismiss dismissViewControllerAnimated:YES completion:runAction];
-    } else if (panel) {
-        [panel dismissViewControllerAnimated:YES completion:runAction];
+    Class mgrCls = NSClassFromString(@"AWELongPressPanelManager");
+    if (mgrCls) {
+        for (NSString *sh in @[@"sharedInstance", @"sharedManager", @"defaultManager"]) {
+            SEL s = NSSelectorFromString(sh);
+            if ([mgrCls respondsToSelector:s]) {
+                @try {
+                    id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrCls, s);
+                    if (mgr) [candidates addObject:mgr];
+                } @catch (NSException *e) {}
+            }
+        }
+    }
+
+    BOOL dismissedNatively = NO;
+    for (id cand in candidates) {
+        if (DAILPTryNativePanelDismiss(cand, runAction)) {
+            dismissedNatively = YES;
+            break;
+        }
+    }
+
+    if (!dismissedNatively) {
+        // Fallback: dismiss top container and explicitly reset flags
+        UIViewController *toDismiss = panel;
+        while (toDismiss.parentViewController && !toDismiss.presentingViewController) {
+            toDismiss = toDismiss.parentViewController;
+        }
+        if (toDismiss && toDismiss.presentingViewController) {
+            [toDismiss dismissViewControllerAnimated:YES completion:runAction];
+        } else if (panel) {
+            [panel dismissViewControllerAnimated:YES completion:runAction];
+        } else {
+            runAction();
+        }
     } else {
-        runAction();
+        // Safety net in case native dismiss doesn't invoke completion block
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            runAction();
+        });
     }
 }
 

@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// Triggered from current video or visited profile.
 + (void)triggerFromCurrentScreenAuthor;
 
+/// Mandatory compliance disclaimer gate (10s read + exact typed confirmation) required before enabling Joker Mode.
+/// Other plugin features remain 100% usable even if the user declines this gate.
++ (void)presentDisclaimerGateFromViewController:(UIViewController *)presenter onAccepted:(nullable void (^)(void))onAccepted;
+
 @end
 
 NS_ASSUME_NONNULL_END

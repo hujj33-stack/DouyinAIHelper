@@ -35,6 +35,7 @@
 @property (nonatomic, copy) NSString *videoDownloadURL;
 @property (nonatomic, strong) NSArray<NSString *> *albumImageURLs;
 @property (nonatomic, assign) BOOL playCountResolvedFromDetail;
+@property (nonatomic, copy) NSString *playCountSourceHint;
 @end
 
 @implementation DAIWorkDetailSnapshot
@@ -213,6 +214,114 @@ static DAIWorkDetailSnapshot *DAIWExtractFromContext(DAIVideoContext *ctx) {
     return s;
 }
 
+static long long DAIWExtractPlayCountFromDictDeep(NSDictionary *dict, NSInteger depth) {
+    if (![dict isKindOfClass:[NSDictionary class]] || depth > 5) return 0;
+    for (NSString *k in @[@"play_count_exact", @"play_count", @"playCount", @"play_count_fuzzy", @"view_count", @"views"]) {
+        id v = dict[k];
+        if ([v isKindOfClass:[NSNumber class]] && [v longLongValue] > 0) return [v longLongValue];
+        if ([v isKindOfClass:[NSString class]]) {
+            NSString *clean = [(NSString *)v stringByReplacingOccurrencesOfString:@"," withString:@""];
+            long long parsed = [clean longLongValue];
+            if (parsed > 0) return parsed;
+        }
+    }
+    for (NSString *subKey in @[@"statistics", @"data", @"result", @"aweme_detail", @"video_info", @"item"]) {
+        id sub = dict[subKey];
+        if ([sub isKindOfClass:[NSDictionary class]]) {
+            long long found = DAIWExtractPlayCountFromDictDeep((NSDictionary *)sub, depth + 1);
+            if (found > 0) return found;
+        }
+    }
+    return 0;
+}
+
+static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *snap, void (^completion)(BOOL updated, NSString * _Nullable note)) {
+    NSString *endpoint = [[DAIConfig shared].workParserEndpoint stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!snap || snap.itemID.length == 0 || endpoint.length == 0) {
+        if (completion) completion(NO, nil);
+        return;
+    }
+
+    NSString *shareURL = [NSString stringWithFormat:@"https://www.douyin.com/video/%@", snap.itemID];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
+    NSString *encoded = [shareURL stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: shareURL;
+
+    NSString *reqURLStr = nil;
+    if ([endpoint hasSuffix:@"="]) {
+        reqURLStr = [endpoint stringByAppendingString:encoded];
+    } else if ([endpoint containsString:@"?"]) {
+        reqURLStr = [NSString stringWithFormat:@"%@&url=%@", endpoint, encoded];
+    } else {
+        reqURLStr = [NSString stringWithFormat:@"%@?url=%@", endpoint, encoded];
+    }
+
+    NSURL *reqURL = [NSURL URLWithString:reqURLStr];
+    if (!reqURL) {
+        if (completion) completion(NO, @"解析接口 URL 格式有误");
+        return;
+    }
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
+    req.timeoutInterval = 12.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.protocolClasses = @[];
+    cfg.timeoutIntervalForRequest = 12.0;
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+
+    [[sess dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        [sess finishTasksAndInvalidate];
+        BOOL changed = NO;
+        NSString *note = nil;
+        if (!err && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *root = (NSDictionary *)obj;
+                long long pc = DAIWExtractPlayCountFromDictDeep(root, 0);
+                if (pc > 0) {
+                    snap.playCount = pc;
+                    snap.playCountSourceHint = @"解析接口";
+                    changed = YES;
+                }
+                // Also inspect nested payload for IP / stats enrichment
+                NSDictionary *payload = root;
+                for (NSString *k in @[@"data", @"result", @"aweme_detail", @"video_info", @"item"]) {
+                    if ([payload[k] isKindOfClass:[NSDictionary class]]) {
+                        payload = payload[k];
+                    }
+                }
+                NSDictionary *st = [payload[@"statistics"] isKindOfClass:[NSDictionary class]] ? payload[@"statistics"] : payload;
+                if ([st isKindOfClass:[NSDictionary class]]) {
+                    long long dc = DAIWLong(st[@"digg_count"] ?: st[@"diggCount"]);
+                    long long cc = DAIWLong(st[@"comment_count"] ?: st[@"commentCount"]);
+                    long long colc = DAIWLong(st[@"collect_count"] ?: st[@"collectCount"]);
+                    long long sc = DAIWLong(st[@"share_count"] ?: st[@"shareCount"]);
+                    long long dlc = DAIWLong(st[@"download_count"] ?: st[@"downloadCount"]);
+                    if (dc > snap.diggCount) { snap.diggCount = dc; changed = YES; }
+                    if (cc > snap.commentCount) { snap.commentCount = cc; changed = YES; }
+                    if (colc > snap.collectCount) { snap.collectCount = colc; changed = YES; }
+                    if (sc > snap.shareCount) { snap.shareCount = sc; changed = YES; }
+                    if (dlc > snap.downloadCount) { snap.downloadCount = dlc; changed = YES; }
+                }
+                if (snap.ipLocation.length == 0) {
+                    NSString *ip = DAIWCleanIPLocation(DAIWStr(payload[@"ip_location"] ?: payload[@"ip_attribution"] ?: payload[@"ip"] ?: payload[@"ip_label"]));
+                    if (ip.length > 0) { snap.ipLocation = ip; changed = YES; }
+                }
+                if (!changed) note = @"解析接口未返回播放量字段";
+            } else {
+                note = @"解析接口返回非 JSON";
+            }
+        } else {
+            note = @"外部解析接口请求超时或失败";
+        }
+        snap.playCountResolvedFromDetail = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(changed, note);
+        });
+    }] resume];
+}
+
 #pragma mark - Enrich Missing PlayCount / Detail via Native Signed AWENetworkService
 
 static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, void (^completion)(BOOL updated)) {
@@ -317,8 +426,10 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
 @property (nonatomic, strong) UILabel *detailMetaLabel;
 @property (nonatomic, strong) UILabel *workLinkLabel;
 @property (nonatomic, strong) UILabel *profileLinkLabel;
+@property (nonatomic, strong) UIButton *parserEndpointBtn;
 @property (nonatomic, strong) UILabel *toastLabel;
 @property (nonatomic, assign) BOOL isDownloading;
+@property (nonatomic, copy, nullable) NSString *pendingTempVideoPath;
 @end
 
 @implementation DAIWorkInspectorViewController
@@ -350,15 +461,44 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     [self buildAmberCardUI];
     [self bindSnapshotToUI];
     [self loadAvatarAsync];
+    [self runEnrichmentPipeline];
+}
 
-    // If playCount or IP location is missing from feed model, enrich via signed native detail API
-    if (self.snap.itemID.length > 0 && (self.snap.playCount <= 0 || self.snap.ipLocation.length == 0 || self.snap.secUID.length == 0)) {
-        __weak typeof(self) weakSelf = self;
-        DAIWEnrichSnapshotViaNativeDetailAPI(self.snap, ^(BOOL updated) {
+- (void)runEnrichmentPipeline {
+    if (self.snap.itemID.length == 0) {
+        self.snap.playCountResolvedFromDetail = YES;
+        [self bindSnapshotToUI];
+        return;
+    }
+
+    NSString *extEndpoint = [DAIConfig shared].workParserEndpoint;
+    __weak typeof(self) weakSelf = self;
+
+    // 1. If user configured a custom external parser endpoint (Scheme A), query it for exact playCount!
+    if (extEndpoint.length > 0 && self.snap.playCount <= 0) {
+        self.snap.playCountResolvedFromDetail = NO;
+        [self bindSnapshotToUI];
+        DAIWEnrichSnapshotViaExternalParserEndpoint(self.snap, ^(BOOL updated, NSString * _Nullable note) {
             if (!weakSelf) return;
             [weakSelf bindSnapshotToUI];
+            if (updated) {
+                [weakSelf showInlineToast:@"✅ 已通过解析接口获取到精确播放量"];
+            } else if (note.length > 0) {
+                [weakSelf showInlineToast:note];
+            }
         });
-    } else {
+    }
+
+    // 2. Also enrich missing IP / author / native stats via Douyin's signed detail API
+    if (self.snap.playCount <= 0 || self.snap.ipLocation.length == 0 || self.snap.secUID.length == 0) {
+        DAIWEnrichSnapshotViaNativeDetailAPI(self.snap, ^(BOOL updated) {
+            if (!weakSelf) return;
+            if (extEndpoint.length == 0) {
+                weakSelf.snap.playCountResolvedFromDetail = YES;
+            }
+            [weakSelf bindSnapshotToUI];
+        });
+    } else if (extEndpoint.length == 0) {
         self.snap.playCountResolvedFromDetail = YES;
         [self bindSnapshotToUI];
     }
@@ -715,6 +855,20 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     [linkStack addArrangedSubview:pl];
     self.profileLinkLabel = pl;
 
+    // 5. External Parser Endpoint Config Button (Scheme A — DY778 compatible)
+    UIButton *epBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    epBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    epBtn.backgroundColor = [DAITheme amberSoftBg];
+    [epBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
+    epBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    epBtn.layer.cornerRadius = 11.0;
+    epBtn.layer.borderWidth = 0.8;
+    epBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.45].CGColor;
+    [epBtn.heightAnchor constraintEqualToConstant:38.0].active = YES;
+    [epBtn addTarget:self action:@selector(handleConfigureParserEndpoint) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:epBtn];
+    self.parserEndpointBtn = epBtn;
+
     // Inline Toast Banner at bottom of card
     UILabel *toast = [[UILabel alloc] init];
     toast.translatesAutoresizingMaskIntoConstraints = NO;
@@ -766,14 +920,22 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     // Metrics
     if (s.playCount > 0) {
         self.playValLabel.text = [NSString stringWithFormat:@"%lld", s.playCount];
-        self.playSubLabel.text = DAIWFormatShortBadge(s.playCount);
+        NSString *shortB = DAIWFormatShortBadge(s.playCount);
+        self.playSubLabel.text = shortB.length > 0 ? shortB : (s.playCountSourceHint ?: @"精确播放");
     } else if (!s.playCountResolvedFromDetail) {
         self.playValLabel.text = @"查询中…";
         self.playSubLabel.text = @"";
+    } else if ([DAIConfig shared].workParserEndpoint.length == 0) {
+        self.playValLabel.text = @"需配接口";
+        self.playSubLabel.text = @"点底部配解析";
     } else {
-        self.playValLabel.text = @"官方隐藏";
-        self.playSubLabel.text = @"非作者不可见";
+        self.playValLabel.text = @"未返回";
+        self.playSubLabel.text = @"官方隐藏";
     }
+
+    NSString *ep = [DAIConfig shared].workParserEndpoint;
+    [self.parserEndpointBtn setTitle:(ep.length > 0 ? @"⚙ 已配置外部解析接口（点此修改 / 重查播放量）" : @"⚙ 配置外部解析接口（查精确播放量 · 兼容 DY778）")
+                            forState:UIControlStateNormal];
     self.diggValLabel.text = [NSString stringWithFormat:@"%lld", s.diggCount];
     self.commentValLabel.text = [NSString stringWithFormat:@"%lld", s.commentCount];
     self.collectValLabel.text = [NSString stringWithFormat:@"%lld", s.collectCount];
@@ -940,6 +1102,33 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     }] resume];
 }
 
+- (void)handleConfigureParserEndpoint {
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"配置外部作品解析接口"
+                                                                message:@"抖音官方手机端不向非作者下发播放量。填入任意第三方/自建解析接口（兼容 DY778 格式，如 https://example/api?url=）即可自动查询精确播放量；留空则仅使用本地数据。"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"https://example/api?url=";
+        tf.text = [DAIConfig shared].workParserEndpoint;
+        tf.keyboardType = UIKeyboardTypeURL;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [al addAction:[UIAlertAction actionWithTitle:@"清空接口" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [DAIConfig shared].workParserEndpoint = @"";
+        [self bindSnapshotToUI];
+        [self showInlineToast:@"已清空外部解析接口"];
+    }]];
+    [al addAction:[UIAlertAction actionWithTitle:@"保存并立即查询" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *u = al.textFields.firstObject.text ?: @"";
+        [DAIConfig shared].workParserEndpoint = u;
+        self.snap.playCount = 0;
+        self.snap.playCountResolvedFromDetail = NO;
+        [self bindSnapshotToUI];
+        [self runEnrichmentPipeline];
+    }]];
+    [self presentViewController:al animated:YES completion:nil];
+}
+
 - (void)handleDownloadOriginal {
     if (self.isDownloading) return;
     if (self.snap.isPhotoAlbum && self.snap.albumImageURLs.count > 0) {
@@ -955,11 +1144,14 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     [self.downloadBtn setTitle:@"下载中…" forState:UIControlStateNormal];
     NSURL *u = [NSURL URLWithString:self.snap.videoDownloadURL];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    [req setValue:@"https://www.douyin.com/" forHTTPHeaderField:@"Referer"];
     [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" forHTTPHeaderField:@"User-Agent"];
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.protocolClasses = @[];
     __weak typeof(self) weakSelf = self;
-    [[[NSURLSession sessionWithConfiguration:cfg] downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+    [[sess downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+        [sess finishTasksAndInvalidate];
         if (err || !loc) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 weakSelf.isDownloading = NO;
@@ -972,17 +1164,40 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
         NSURL *dstURL = [NSURL fileURLWithPath:tmpPath];
         [[NSFileManager defaultManager] moveItemAtURL:loc toURL:dstURL error:nil];
 
-        [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-            [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:dstURL];
-        } completionHandler:^(BOOL success, NSError * _Nullable saveErr) {
-            [[NSFileManager defaultManager] removeItemAtURL:dstURL error:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                weakSelf.isDownloading = NO;
-                [weakSelf.downloadBtn setTitle:success ? @"✅ 已存相册" : @"⬇ 下载原画" forState:UIControlStateNormal];
-                [weakSelf showInlineToast:success ? @"✅ 无水印原画视频已保存到相册" : @"保存失败，请检查相册写入权限"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf.pendingTempVideoPath = tmpPath;
+            [weakSelf.downloadBtn setTitle:@"写入相册…" forState:UIControlStateNormal];
+            if (UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(tmpPath)) {
+                UISaveVideoAtPathToSavedPhotosAlbum(tmpPath, weakSelf, @selector(dai_origVideo:didFinishSavingWithError:contextInfo:), NULL);
+            } else {
+                [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                    [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:dstURL];
+                } completionHandler:^(BOOL success, NSError * _Nullable saveErr) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [weakSelf dai_origVideo:tmpPath didFinishSavingWithError:(success ? nil : (saveErr ?: [NSError errorWithDomain:@"DAIOrig" code:-1 userInfo:nil])) contextInfo:NULL];
+                    });
+                }];
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (weakSelf && weakSelf.isDownloading) {
+                    [weakSelf dai_origVideo:tmpPath didFinishSavingWithError:nil contextInfo:NULL];
+                }
             });
-        }];
+        });
     }] resume];
+}
+
+- (void)dai_origVideo:(NSString *)videoPath didFinishSavingWithError:(NSError *)error contextInfo:(void *)contextInfo {
+    if (videoPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath:videoPath error:nil];
+    self.pendingTempVideoPath = nil;
+    if (!self.isDownloading) return;
+    self.isDownloading = NO;
+    [self.downloadBtn setTitle:(!error ? @"✅ 已存相册" : @"⬇ 下载原画") forState:UIControlStateNormal];
+    [self showInlineToast:(!error ? @"✅ 无水印原画视频已保存到系统相册" : @"保存失败，请检查相册写入权限")];
+    if (!error) {
+        UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+        [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
+    }
 }
 
 - (void)downloadAllAlbumImages {

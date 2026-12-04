@@ -96,15 +96,17 @@ static BOOL gNoticeShowing = NO;
 
     // Red notice
     UILabel *redLabel = [[UILabel alloc] init];
-    redLabel.text = @"本插件仅用于个人学习与交流，不得用于商业用途。";
-    redLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    redLabel.text = @"【免责声明】本插件完全免费开源，仅供个人学习、技术研究与正当娱乐使用，严禁倒卖、二次收费或用于任何违法违规用途。";
+    redLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
     redLabel.textColor = dangerRed;
     redLabel.numberOfLines = 0;
     [stack addArrangedSubview:redLabel];
 
     // Gray general notice
     UILabel *body1 = [self bodyLabelWithText:
-        @"本插件免费提供，请勿购买或付费获取。请遵守平台规则与各 AI 服务商使用条款，按需前往抖音「设置 → 虎渐渐抖音助手」逐项开启所需功能并配置个人 API Key；所有请求直连所配接口，插件不收集任何密钥与隐私数据。"];
+        @"1. 请严格遵守平台服务协议及相关法律法规，切勿利用本插件任何功能冒充他人、实施欺骗、批量骚扰或侵犯他人合法权益；\n"
+        @"2. 所有配置（API Key、自定义解析接口、撤回档案、历史笔记）均仅保存在您本机设备，插件不设任何后台数据收集服务器；\n"
+        @"3. 使用本插件所产生的平台风控、账号异常或法律纠纷均由使用者本人自行承担，开发者不承担任何直接或连带责任。"];
     [stack addArrangedSubview:body1];
     [stack setCustomSpacing:16.0 afterView:body1];
 

@@ -4,7 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 #ifndef DAI_VERSION
-#define DAI_VERSION "1.0.1"
+#define DAI_VERSION "1.0.2"
 #endif
 
 #ifndef DAI_BUILD_TIME
@@ -86,6 +86,10 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL jokerEnabled;
 @property (nonatomic, assign) BOOL jokerAutoRestoreOnRestart;
 @property (nonatomic, assign) BOOL jokerPullRefreshRestore;
+@property (nonatomic, assign) BOOL hasAcceptedJokerDisclaimer;
+
+// v1.0.2 Custom external work parser endpoint (DY778-compatible https://xxx/api?url=)
+@property (nonatomic, copy) NSString *workParserEndpoint;
 
 // v4.4 Verified Playback & Feed Enhancements (40.6.0 exact selectors)
 @property (nonatomic, assign) BOOL playbackAutoPlayNext;

@@ -5,6 +5,7 @@
 #import "DAIVideoExtractor.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <string.h>
 
 #pragma mark - Storage Keys & Runtime Caches
 
@@ -18,8 +19,13 @@ static BOOL gDAIRecallInstalled = NO;
 static NSMutableArray<NSString *> *gDAIRecallHookLogs = nil;
 static dispatch_queue_t gDAIRecallStateQueue = nil;
 static NSMutableDictionary<NSString *, NSDictionary *> *gDAIMemoryContentMap = nil; // msgKey -> original content dict
-static NSMutableSet<NSString *> *gDAIRecalledKeySet = nil;                           // msgKeys known recalled
+static NSMutableSet<NSString *> *gDAIRecalledKeySet = nil;                           // all normalized recalled IDs
+static NSMutableSet<NSString *> *gDAIRecalledSummaryTexts = nil;                     // fallback exact texts (only when cell hides IDs)
 static NSMutableSet<NSString *> *gDAIToastedKeySet = nil;                            // dedupe toast per msgKey
+static BOOL gDAIRUpdatingCellBadge = NO;
+static NSString *gDAILastSeenCellClass = nil;
+static BOOL gDAILastCellHadIDs = NO;
+static NSUInteger gDAIBadgesAttachedCount = 0;
 
 // Direct lock-free static IMPs captured BEFORE method_setImplementation (zero race, zero dict lookup on TIMX background threads!)
 static IMP gOrig_TIMX_SetContent = NULL;
@@ -29,7 +35,21 @@ static IMP gOrig_TIMX_Recalled = NULL;
 static IMP gOrig_TIMX_ApplyAttr1 = NULL;
 static IMP gOrig_TIMX_ApplyAttr2 = NULL;
 static IMP gOrig_IMVM_SetupMsg = NULL;
-static IMP gOrig_IMList_WillDisp = NULL;
+
+static void DAIRAddNormalizedIDString(NSString *raw, NSMutableSet<NSString *> *dest) {
+    if (![raw isKindOfClass:[NSString class]]) return;
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (s.length == 0 || [s isEqualToString:@"0"]) return;
+    [dest addObject:s];
+    if ([s hasPrefix:@"s:"] || [s hasPrefix:@"i:"] || [s hasPrefix:@"m:"] || [s hasPrefix:@"c:"]) {
+        NSString *bare = [s substringFromIndex:2];
+        if (bare.length > 0 && ![bare isEqualToString:@"0"]) {
+            [dest addObject:[NSString stringWithFormat:@"id:%@", bare]];
+        }
+    } else if (![s hasPrefix:@"id:"] && ![s hasPrefix:@"ptr:"]) {
+        [dest addObject:[NSString stringWithFormat:@"id:%@", s]];
+    }
+}
 
 static void DAIRInitStateOnce(void) {
     static dispatch_once_t onceToken;
@@ -37,6 +57,7 @@ static void DAIRInitStateOnce(void) {
         gDAIRecallStateQueue = dispatch_queue_create("com.hujianjian.recall.state", DISPATCH_QUEUE_SERIAL);
         gDAIMemoryContentMap = [NSMutableDictionary dictionary];
         gDAIRecalledKeySet = [NSMutableSet set];
+        gDAIRecalledSummaryTexts = [NSMutableSet set];
         gDAIToastedKeySet = [NSMutableSet set];
 
         // Reload persisted recalled content snapshots (last 60) so re-entering chat after restart still shows original
@@ -46,7 +67,7 @@ static void DAIRInitStateOnce(void) {
                 id v = savedMap[k];
                 if ([v isKindOfClass:[NSDictionary class]]) {
                     gDAIMemoryContentMap[k] = v;
-                    [gDAIRecalledKeySet addObject:k];
+                    DAIRAddNormalizedIDString(k, gDAIRecalledKeySet);
                 }
             }
         }
@@ -56,7 +77,19 @@ static void DAIRInitStateOnce(void) {
                 if ([item isKindOfClass:[NSDictionary class]]) {
                     NSString *mk = item[@"msgKey"];
                     if ([mk isKindOfClass:[NSString class]] && mk.length > 0) {
-                        [gDAIRecalledKeySet addObject:mk];
+                        DAIRAddNormalizedIDString(mk, gDAIRecalledKeySet);
+                    }
+                    NSArray *allIds = item[@"allIds"];
+                    if ([allIds isKindOfClass:[NSArray class]]) {
+                        for (id aid in allIds) {
+                            if ([aid isKindOfClass:[NSString class]]) {
+                                DAIRAddNormalizedIDString((NSString *)aid, gDAIRecalledKeySet);
+                            }
+                        }
+                    }
+                    NSString *sum = item[@"summary"];
+                    if ([sum isKindOfClass:[NSString class]] && sum.length > 0 && ![sum hasPrefix:@"["]) {
+                        [gDAIRecalledSummaryTexts addObject:sum];
                     }
                 }
             }
@@ -143,6 +176,27 @@ static NSString *DAIRMessageKeyForTIMX(id msg) {
     if (mid.length > 0) return [NSString stringWithFormat:@"m:%@", mid];
     return @"";
 }
+
+static void DAIRCollectAllIDsFromObject(id obj, NSMutableSet<NSString *> *outIDs) {
+    if (!obj || !outIDs) return;
+    static NSArray<NSString *> *idKeys = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        idKeys = @[@"serverMessageID", @"identifier", @"messageID", @"clientMessageID",
+                   @"svrMsgId", @"msgId", @"msgID", @"awe_messageID", @"realMessageID"];
+    });
+    for (NSString *k in idKeys) {
+        NSString *val = DAIRStr(DAIRKVC(obj, k));
+        if (val.length > 0 && ![val isEqualToString:@"0"]) {
+            DAIRAddNormalizedIDString(val, outIDs);
+            if ([k isEqualToString:@"serverMessageID"]) [outIDs addObject:[NSString stringWithFormat:@"s:%@", val]];
+            else if ([k isEqualToString:@"identifier"]) [outIDs addObject:[NSString stringWithFormat:@"i:%@", val]];
+            else if ([k isEqualToString:@"messageID"]) [outIDs addObject:[NSString stringWithFormat:@"m:%@", val]];
+        }
+    }
+}
+
+static void DAIRScheduleVisibleChatBadgeRefresh(void);
 
 static NSString *DAIRHumanSummaryFromContent(NSDictionary *content, id msg) {
     if ([content isKindOfClass:[NSDictionary class]]) {
@@ -339,10 +393,14 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
     DAIRInitStateOnce();
 
     objc_setAssociatedObject(msg, &kDAIAssocWasRecalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableSet<NSString *> *allIds = [NSMutableSet set];
+    DAIRCollectAllIDsFromObject(msg, allIds);
     NSString *msgKey = DAIRMessageKeyForTIMX(msg);
     if (msgKey.length == 0) {
         msgKey = [NSString stringWithFormat:@"ptr:%p", msg];
     }
+    DAIRAddNormalizedIDString(msgKey, allIds);
+    [allIds addObject:[NSString stringWithFormat:@"ptr:%p", msg]];
 
     NSDictionary *snapshot = DAIRContentIsValidSnapshot(originalContent) ? originalContent : DAIRLookupCachedContent(msg);
     if (DAIRContentIsValidSnapshot(snapshot)) {
@@ -358,8 +416,14 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
     NSString *timeStr = [df stringFromDate:[NSDate date]];
 
     __block BOOL shouldToast = NO;
+    NSArray<NSString *> *allIdList = allIds.allObjects;
     dispatch_sync(gDAIRecallStateQueue, ^{
-        [gDAIRecalledKeySet addObject:msgKey];
+        for (NSString *k in allIdList) {
+            [gDAIRecalledKeySet addObject:k];
+        }
+        if ([summary isKindOfClass:[NSString class]] && summary.length > 0 && ![summary hasPrefix:@"["]) {
+            [gDAIRecalledSummaryTexts addObject:summary];
+        }
         if (DAIRContentIsValidSnapshot(snapshot)) {
             gDAIMemoryContentMap[msgKey] = snapshot;
         }
@@ -375,12 +439,16 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
         for (NSUInteger i = 0; i < list.count; i++) {
             NSDictionary *entry = list[i];
             if ([entry isKindOfClass:[NSDictionary class]] && [entry[@"msgKey"] isEqualToString:msgKey]) {
-                // Upgrade entry if we now have better text than fallback
+                NSMutableDictionary *mut = [entry mutableCopy];
                 if ([entry[@"summary"] hasPrefix:@"["] && ![summary hasPrefix:@"["]) {
-                    NSMutableDictionary *mut = [entry mutableCopy];
                     mut[@"summary"] = summary;
-                    list[i] = mut;
                 }
+                NSMutableSet *merged = [NSMutableSet setWithArray:allIdList];
+                if ([entry[@"allIds"] isKindOfClass:[NSArray class]]) {
+                    [merged addObjectsFromArray:entry[@"allIds"]];
+                }
+                mut[@"allIds"] = merged.allObjects;
+                list[i] = mut;
                 exists = YES;
                 break;
             }
@@ -388,6 +456,7 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
         if (!exists) {
             NSDictionary *rec = @{
                 @"msgKey": msgKey,
+                @"allIds": allIdList ?: @[],
                 @"time": timeStr ?: @"",
                 @"sender": sender.length > 0 ? sender : @"对方",
                 @"conversation": convId ?: @"",
@@ -413,6 +482,7 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
     if (shouldToast) {
         DAIRShowRecallAmberToast(summary);
     }
+    DAIRScheduleVisibleChatBadgeRefresh();
 }
 
 #pragma mark - TIMXOMessage Hooks (Direct Lock-Free Static IMPs — ZERO Corruption!)
@@ -535,6 +605,40 @@ static void DAI_Hook_TIMX_ApplyAttr2(id self, SEL _cmd, id model) {
 
 #pragma mark - AWEIMMessageViewModel & In-Chat Amber Badge
 
+static BOOL DAIRHasAnyRecalledRecords(void) {
+    DAIRInitStateOnce();
+    __block BOOL has = NO;
+    dispatch_sync(gDAIRecallStateQueue, ^{
+        has = (gDAIRecalledKeySet.count > 0 || gDAIRecalledSummaryTexts.count > 0);
+    });
+    return has;
+}
+
+static BOOL DAIRAnyIDInRecalledSet(NSSet<NSString *> *ids) {
+    if (ids.count == 0) return NO;
+    DAIRInitStateOnce();
+    __block BOOL hit = NO;
+    dispatch_sync(gDAIRecallStateQueue, ^{
+        for (NSString *k in ids) {
+            if ([gDAIRecalledKeySet containsObject:k]) {
+                hit = YES;
+                break;
+            }
+        }
+    });
+    return hit;
+}
+
+static BOOL DAIRTextInRecalledSummarySet(NSString *text) {
+    if (text.length == 0) return NO;
+    DAIRInitStateOnce();
+    __block BOOL hit = NO;
+    dispatch_sync(gDAIRecallStateQueue, ^{
+        hit = [gDAIRecalledSummaryTexts containsObject:text];
+    });
+    return hit;
+}
+
 static void DAI_Hook_IMViewModel_SetupWithMessage(id self, SEL _cmd, id message) {
     if (gOrig_IMVM_SetupMsg) ((void (*)(id, SEL, id))gOrig_IMVM_SetupMsg)(self, _cmd, message);
 
@@ -544,63 +648,371 @@ static void DAI_Hook_IMViewModel_SetupWithMessage(id self, SEL _cmd, id message)
     if (DAIRContentIsValidSnapshot(rawContent)) {
         DAIRCacheValidContent(iesMsg, (NSDictionary *)rawContent);
     }
-}
-
-static NSString *DAIRMessageKeyFromCell(id cell) {
-    if (!cell) return @"";
-    id vm = DAIRKVC(cell, @"viewModel") ?: DAIRKVC(cell, @"messageViewModel");
-    id msg = DAIRKVC(cell, @"message") ?: DAIRKVC(vm, @"message");
-    id ies = DAIRKVC(msg, @"iesMessage") ?: msg;
-    if (ies) {
-        id assoc = objc_getAssociatedObject(ies, &kDAIAssocWasRecalledKey);
-        NSString *mk = DAIRMessageKeyForTIMX(ies);
-        if (mk.length > 0) return mk;
-        if ([assoc boolValue]) return [NSString stringWithFormat:@"ptr:%p", ies];
+    // Cross-link wrapper message IDs if iesMessage is already known recalled
+    NSMutableSet<NSString *> *iesIDs = [NSMutableSet set];
+    DAIRCollectAllIDsFromObject(iesMsg, iesIDs);
+    if (DAIRMessageMarkedRecalledFast(iesMsg) || DAIRAnyIDInRecalledSet(iesIDs)) {
+        objc_setAssociatedObject(message, &kDAIAssocWasRecalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSMutableSet<NSString *> *wrapIDs = [NSMutableSet set];
+        DAIRCollectAllIDsFromObject(message, wrapIDs);
+        if (wrapIDs.count > 0) {
+            DAIRInitStateOnce();
+            dispatch_sync(gDAIRecallStateQueue, ^{
+                [gDAIRecalledKeySet unionSet:wrapIDs];
+            });
+        }
     }
-    NSString *sid = DAIRStr(DAIRKVC(msg, @"serverMessageID") ?: DAIRKVC(vm, @"serverMessageID"));
-    if (sid.length > 0 && ![sid isEqualToString:@"0"]) return [NSString stringWithFormat:@"s:%@", sid];
-    return @"";
 }
 
-static void DAI_Hook_IMList_WillDisplayCell(id self, SEL _cmd, UITableView *tv, UITableViewCell *cell, NSIndexPath *ip) {
-    if (gOrig_IMList_WillDisp) ((void (*)(id, SEL, id, id, id))gOrig_IMList_WillDisp)(self, _cmd, tv, cell, ip);
+static BOOL DAIRIsTraversableModelObject(id obj) {
+    if (!obj) return NO;
+    if ([obj isKindOfClass:[NSString class]] ||
+        [obj isKindOfClass:[NSNumber class]] ||
+        [obj isKindOfClass:[NSData class]] ||
+        [obj isKindOfClass:[NSDate class]] ||
+        [obj isKindOfClass:[NSValue class]] ||
+        [obj isKindOfClass:[NSURL class]] ||
+        [obj isKindOfClass:[NSArray class]] ||
+        [obj isKindOfClass:[NSDictionary class]] ||
+        [obj isKindOfClass:[NSSet class]] ||
+        [obj isKindOfClass:[UIResponder class]] ||
+        [obj isKindOfClass:[CALayer class]] ||
+        [obj isKindOfClass:[UIColor class]] ||
+        [obj isKindOfClass:[UIFont class]] ||
+        [obj isKindOfClass:[UIImage class]]) {
+        return NO;
+    }
+    return YES;
+}
 
-    if (![cell isKindOfClass:[UITableViewCell class]]) return;
-    UIView *existing = [cell.contentView viewWithTag:kDAIRecallBadgeTag];
+static BOOL DAIRCollectTextMatchInViewTree(UIView *view, NSInteger depth) {
+    if (!view || view.hidden || view.alpha < 0.05 || view.tag == kDAIRecallBadgeTag || depth > 7) return NO;
+    NSString *txt = nil;
+    if ([view isKindOfClass:[UILabel class]]) {
+        txt = ((UILabel *)view).text;
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        txt = ((UITextView *)view).text;
+    } else if ([view respondsToSelector:@selector(text)]) {
+        id v = DAIRKVC(view, @"text");
+        if ([v isKindOfClass:[NSString class]]) txt = (NSString *)v;
+    } else if ([view respondsToSelector:@selector(attributedText)]) {
+        id av = DAIRKVC(view, @"attributedText");
+        if ([av isKindOfClass:[NSAttributedString class]]) txt = ((NSAttributedString *)av).string;
+    }
+    if (txt.length > 0) {
+        NSString *trimmed = [txt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length > 0 && DAIRTextInRecalledSummarySet(trimmed)) {
+            return YES;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        if (DAIRCollectTextMatchInViewTree(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL DAIRCellMatchesRecalledMessage(UIView *cell) {
+    if (!cell || !DAIRHasAnyRecalledRecords()) return NO;
+
+    static NSArray<NSString *> *childKeys = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        childKeys = @[
+            @"message", @"viewModel", @"messageViewModel", @"props", @"presenter",
+            @"rootPresenter", @"cellPresenter", @"model", @"cellModel", @"renderModel",
+            @"dataModel", @"uiModel", @"context", @"uiContext", @"iesMessage",
+            @"rawMessage", @"originMessage", @"timxMessage", @"imMessage", @"aweMessage",
+            @"item", @"data", @"msg", @"component", @"displayModel", @"chatMessage"
+        ];
+    });
+
+    gDAILastSeenCellClass = NSStringFromClass([cell class]);
+
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:cell];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
+    NSMutableSet<NSNumber *> *visited = [NSMutableSet setWithObject:@((uintptr_t)(__bridge void *)cell)];
+    NSMutableSet<NSString *> *foundIDs = [NSMutableSet set];
+
+    NSUInteger cursor = 0;
+    while (cursor < queue.count && cursor < 28) {
+        id cur = queue[cursor];
+        NSInteger depth = depths[cursor].integerValue;
+        cursor++;
+
+        if ([objc_getAssociatedObject(cur, &kDAIAssocWasRecalledKey) boolValue]) {
+            gDAILastCellHadIDs = YES;
+            return YES;
+        }
+
+        NSString *ptrKey = [NSString stringWithFormat:@"ptr:%p", cur];
+        [foundIDs addObject:ptrKey];
+        NSUInteger beforeCnt = foundIDs.count;
+        DAIRCollectAllIDsFromObject(cur, foundIDs);
+        if (DAIRAnyIDInRecalledSet(foundIDs)) {
+            gDAILastCellHadIDs = YES;
+            return YES;
+        }
+        (void)beforeCnt;
+
+        if (depth >= 3) continue;
+
+        for (NSString *k in childKeys) {
+            id child = DAIRKVC(cur, k);
+            if (!DAIRIsTraversableModelObject(child)) continue;
+            NSNumber *addr = @((uintptr_t)(__bridge void *)child);
+            if (![visited containsObject:addr]) {
+                [visited addObject:addr];
+                [queue addObject:child];
+                [depths addObject:@(depth + 1)];
+            }
+        }
+
+        // On the cell itself (depth 0), also safely peek object ivars whose name looks like a message/model/props holder
+        if (depth == 0) {
+            Class c = [cur class];
+            NSInteger hops = 0;
+            while (c && hops < 4) {
+                NSString *cname = NSStringFromClass(c);
+                if (![cname hasPrefix:@"AWEIM"] && ![cname hasPrefix:@"IESIM"] && ![cname hasPrefix:@"TIM"]) break;
+                unsigned int ivCount = 0;
+                Ivar *ivars = class_copyIvarList(c, &ivCount);
+                for (unsigned int i = 0; i < ivCount; i++) {
+                    const char *t = ivar_getTypeEncoding(ivars[i]);
+                    if (!t || t[0] != '@') continue;
+                    const char *nm = ivar_getName(ivars[i]);
+                    if (!nm) continue;
+                    NSString *iname = [[NSString stringWithUTF8String:nm] lowercaseString];
+                    if ([iname containsString:@"msg"] || [iname containsString:@"message"] ||
+                        [iname containsString:@"model"] || [iname containsString:@"prop"] ||
+                        [iname containsString:@"presenter"] || [iname containsString:@"vm"] ||
+                        [iname containsString:@"ctx"] || [iname containsString:@"context"] ||
+                        [iname containsString:@"item"] || [iname containsString:@"data"]) {
+                        id ivVal = object_getIvar(cur, ivars[i]);
+                        if (DAIRIsTraversableModelObject(ivVal)) {
+                            NSNumber *addr = @((uintptr_t)(__bridge void *)ivVal);
+                            if (![visited containsObject:addr]) {
+                                [visited addObject:addr];
+                                [queue addObject:ivVal];
+                                [depths addObject:@1];
+                            }
+                        }
+                    }
+                }
+                if (ivars) free(ivars);
+                c = class_getSuperclass(c);
+                hops++;
+            }
+        }
+    }
+
+    // Check if any real message ID (other than ptr:) was extracted
+    BOOL extractedRealID = NO;
+    for (NSString *k in foundIDs) {
+        if (![k hasPrefix:@"ptr:"]) {
+            extractedRealID = YES;
+            break;
+        }
+    }
+    gDAILastCellHadIDs = extractedRealID;
+
+    // Fallback: ONLY if the cell exposed zero message IDs (e.g. obfuscated Swift/struct holder), check exact recalled text
+    if (!extractedRealID) {
+        return DAIRCollectTextMatchInViewTree(cell, 0);
+    }
+    return NO;
+}
+
+static CGRect DAIRFindMessageBubbleRectInView(UIView *hostView) {
+    if (!hostView) return CGRectNull;
+    CGFloat cw = hostView.bounds.size.width;
+    CGFloat ch = hostView.bounds.size.height;
+    if (cw < 40.0 || ch < 16.0) return CGRectNull;
+
+    __block CGRect bestRect = CGRectNull;
+    __block CGFloat bestScore = -1.0;
+
+    void (^scan)(UIView *, NSInteger) = nil;
+    __block void (^weakScan)(UIView *, NSInteger) = nil;
+    scan = ^(UIView *v, NSInteger depth) {
+        if (!v || v.hidden || v.alpha < 0.05 || v.tag == kDAIRecallBadgeTag || depth > 5) return;
+        for (UIView *sub in v.subviews) {
+            if (sub.hidden || sub.alpha < 0.05 || sub.tag == kDAIRecallBadgeTag) continue;
+            CGRect r = [sub convertRect:sub.bounds toView:hostView];
+            CGFloat rw = r.size.width;
+            CGFloat rh = r.size.height;
+            NSString *clsLower = [NSStringFromClass([sub class]) lowercaseString];
+
+            BOOL isAvatarOrMeta = ([clsLower containsString:@"avatar"] || [clsLower containsString:@"head"] ||
+                                   [clsLower containsString:@"time"] || [clsLower containsString:@"date"] ||
+                                   [clsLower containsString:@"name"] || [clsLower containsString:@"nick"] ||
+                                   [clsLower containsString:@"badge"] || [clsLower containsString:@"status"] ||
+                                   [clsLower containsString:@"check"]);
+            if (!isAvatarOrMeta && rw >= 24.0 && rh >= 22.0 && rw <= cw - 52.0 && rh <= ch + 2.0) {
+                CGFloat score = 0.0;
+                if ([clsLower containsString:@"bubble"]) score += 100.0;
+                else if ([clsLower containsString:@"text"] || [clsLower containsString:@"card"] || [clsLower containsString:@"media"] || [clsLower containsString:@"content"]) score += 45.0;
+                if (sub.layer.cornerRadius >= 6.0 && sub.backgroundColor && sub.backgroundColor != [UIColor clearColor]) {
+                    score += 50.0;
+                }
+                if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UITextView class]]) {
+                    score += 30.0;
+                }
+                // Favor views that sit in the message horizontal band (not extreme left avatar 0..52 or extreme right avatar cw-52..cw)
+                BOOL isSquareAvatarShape = (fabs(rw - rh) < 4.0 && rw <= 46.0 && (CGRectGetMinX(r) < 20.0 || CGRectGetMaxX(r) > cw - 20.0));
+                if (!isSquareAvatarShape && score > 0.0) {
+                    score += MIN(35.0, (rw * rh) / 400.0);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestRect = r;
+                    }
+                }
+            }
+            if (depth < 5 && weakScan) weakScan(sub, depth + 1);
+        }
+    };
+    weakScan = scan;
+    scan(hostView, 0);
+    weakScan = nil;
+    return bestRect;
+}
+
+static void DAIRUpdateBadgeForCell(UIView *cell) {
+    if (!cell || gDAIRUpdatingCellBadge) return;
+    if (![cell isKindOfClass:[UITableViewCell class]] && ![cell isKindOfClass:[UICollectionViewCell class]]) return;
+
+    UIView *contentView = nil;
+    if ([cell isKindOfClass:[UITableViewCell class]]) {
+        contentView = ((UITableViewCell *)cell).contentView;
+    } else if ([cell isKindOfClass:[UICollectionViewCell class]]) {
+        contentView = ((UICollectionViewCell *)cell).contentView;
+    }
+
+    UIView *existing = [contentView viewWithTag:kDAIRecallBadgeTag] ?: [cell viewWithTag:kDAIRecallBadgeTag];
 
     if (![DAIConfig shared].recallGuardEnabled) {
         if (existing) existing.hidden = YES;
         return;
     }
 
-    NSString *mk = DAIRMessageKeyFromCell(cell);
-    BOOL recalled = (mk.length > 0 && DAIRIsMessageKeyRecalled(mk));
+    BOOL recalled = DAIRCellMatchesRecalledMessage(cell);
     if (!recalled) {
         if (existing) existing.hidden = YES;
         return;
     }
 
+    UIView *hostView = contentView ?: cell;
+    if (CGRectGetWidth(hostView.bounds) < 20.0 || CGRectGetHeight(hostView.bounds) < 12.0) {
+        hostView = cell;
+    } else if (contentView && cell.subviews.lastObject != contentView && CGAffineTransformIsIdentity(contentView.transform)) {
+        hostView = cell;
+    }
+
+    CGFloat cw = hostView.bounds.size.width;
+    CGFloat ch = hostView.bounds.size.height;
+    if (cw < 40.0 || ch < 16.0) return;
+
+    gDAIRUpdatingCellBadge = YES;
     UILabel *badge = [existing isKindOfClass:[UILabel class]] ? (UILabel *)existing : nil;
     if (!badge) {
         badge = [[UILabel alloc] init];
         badge.tag = kDAIRecallBadgeTag;
         badge.text = @"已防撤回";
-        badge.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightBold];
-        badge.textColor = [DAITheme amberLightText];
-        badge.backgroundColor = [DAITheme amberSoftBg];
+        badge.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
+        badge.textColor = [UIColor colorWithRed:0.99 green:0.78 blue:0.25 alpha:1.0];
+        badge.backgroundColor = [UIColor colorWithRed:0.17 green:0.12 blue:0.05 alpha:0.92];
         badge.textAlignment = NSTextAlignmentCenter;
-        badge.layer.cornerRadius = 8.0;
+        badge.userInteractionEnabled = NO;
+        badge.layer.cornerRadius = 9.0;
         badge.layer.masksToBounds = YES;
-        badge.layer.borderWidth = 0.7;
-        badge.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.65].CGColor;
-        [cell.contentView addSubview:badge];
+        badge.layer.borderWidth = 0.9;
+        badge.layer.borderColor = [UIColor colorWithRed:0.96 green:0.62 blue:0.04 alpha:0.85].CGColor;
+        gDAIBadgesAttachedCount++;
+    }
+    if (badge.superview != hostView) {
+        [badge removeFromSuperview];
+        [hostView addSubview:badge];
     }
     badge.hidden = NO;
-    CGFloat w = 52.0;
-    CGFloat h = 16.0;
-    CGFloat cw = cell.contentView.bounds.size.width;
-    badge.frame = CGRectMake(MAX(12.0, cw - w - 12.0), 4.0, w, h);
-    [cell.contentView bringSubviewToFront:badge];
+
+    CGFloat w = 56.0;
+    CGFloat h = 18.0;
+    CGRect bubbleRect = DAIRFindMessageBubbleRectInView(hostView);
+    CGFloat bx = MAX(10.0, cw - w - 12.0);
+    CGFloat by = MAX(3.0, ch - h - 4.0);
+
+    if (!CGRectIsNull(bubbleRect) && bubbleRect.size.width >= 20.0 && bubbleRect.size.height >= 16.0) {
+        if (cw - CGRectGetMaxX(bubbleRect) >= w + 10.0) {
+            // Received message on left: place Warm Amber pill right AFTER the message bubble
+            bx = CGRectGetMaxX(bubbleRect) + 6.0;
+            by = CGRectGetMaxY(bubbleRect) - h - 2.0;
+        } else if (CGRectGetMinX(bubbleRect) >= w + 10.0) {
+            // Sent message on right: place Warm Amber pill right to the left of the bubble
+            bx = CGRectGetMinX(bubbleRect) - w - 6.0;
+            by = CGRectGetMaxY(bubbleRect) - h - 2.0;
+        } else {
+            bx = MIN(cw - w - 8.0, CGRectGetMaxX(bubbleRect) - w);
+            by = CGRectGetMaxY(bubbleRect) - h;
+        }
+    }
+
+    bx = MAX(6.0, MIN(bx, MAX(6.0, cw - w - 6.0)));
+    by = MAX(2.0, MIN(by, MAX(2.0, ch - h - 2.0)));
+
+    CGRect targetFrame = CGRectMake(floor(bx), floor(by), w, h);
+    if (fabs(badge.frame.origin.x - targetFrame.origin.x) > 0.5 ||
+        fabs(badge.frame.origin.y - targetFrame.origin.y) > 0.5 ||
+        fabs(badge.frame.size.width - targetFrame.size.width) > 0.5 ||
+        fabs(badge.frame.size.height - targetFrame.size.height) > 0.5) {
+        badge.frame = targetFrame;
+    }
+    [hostView bringSubviewToFront:badge];
+    gDAIRUpdatingCellBadge = NO;
+}
+
+static void DAIRScanVisibleChatCellsInView(UIView *view, NSInteger depth) {
+    if (!view || view.hidden || depth > 14) return;
+    if ([view isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)view;
+        for (UITableViewCell *cell in tv.visibleCells) {
+            NSString *cn = NSStringFromClass([cell class]);
+            if ([cn hasPrefix:@"AWEIM"] || [cn hasPrefix:@"IESIM"] || [cn containsString:@"Message"]) {
+                DAIRUpdateBadgeForCell(cell);
+            }
+        }
+        return;
+    }
+    if ([view isKindOfClass:[UICollectionView class]]) {
+        UICollectionView *cv = (UICollectionView *)view;
+        for (UICollectionViewCell *cell in cv.visibleCells) {
+            NSString *cn = NSStringFromClass([cell class]);
+            if ([cn hasPrefix:@"AWEIM"] || [cn hasPrefix:@"IESIM"] || [cn containsString:@"Message"]) {
+                DAIRUpdateBadgeForCell(cell);
+            }
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) {
+        DAIRScanVisibleChatCellsInView(sub, depth + 1);
+    }
+}
+
+static void DAIRRefreshVisibleChatBadgesNow(void) {
+    if (![DAIConfig shared].recallGuardEnabled || !DAIRHasAnyRecalledRecords()) return;
+    UIWindow *win = [DAIVideoExtractor activeKeyWindow];
+    if (!win) return;
+    DAIRScanVisibleChatCellsInView(win, 0);
+}
+
+static void DAIRScheduleVisibleChatBadgeRefresh(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DAIRRefreshVisibleChatBadgesNow();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DAIRRefreshVisibleChatBadgesNow();
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DAIRRefreshVisibleChatBadgesNow();
+        });
+    });
 }
 
 #pragma mark - Amber Recall Archive ViewController
@@ -640,6 +1052,7 @@ static void DAI_Hook_IMList_WillDisplayCell(id self, SEL _cmd, UITableView *tv, 
             [[NSUserDefaults standardUserDefaults] removeObjectForKey:kDAIRecallArchiveKey];
             [[NSUserDefaults standardUserDefaults] removeObjectForKey:kDAIRecallContentCacheKey];
             [gDAIRecalledKeySet removeAllObjects];
+            [gDAIRecalledSummaryTexts removeAllObjects];
             [gDAIToastedKeySet removeAllObjects];
         });
         [self reloadRecords];
@@ -781,13 +1194,163 @@ static BOOL DAIRSwizzleDirect(Class startCls, SEL sel, char retCode, const char 
         DAIRLogHook(NSStringFromClass(o ?: vmCls), @"setupWithMessage:", ok, DAIRMethodTypeDesc(vmCls, sSetup));
     }
 
-    // 3. AWEIMMessageListViewController in-chat Amber badge
-    Class listCls = NSClassFromString(@"AWEIMMessageListViewController");
-    if (listCls) {
-        Class o = nil;
-        SEL sDisp = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
-        BOOL ok = DAIRSwizzleDirect(listCls, sDisp, 'v', "@@@", (IMP)DAI_Hook_IMList_WillDisplayCell, &gOrig_IMList_WillDisp, &o);
-        DAIRLogHook(NSStringFromClass(o ?: listCls), @"tableView:willDisplayCell:forRowAtIndexPath:", ok, DAIRMethodTypeDesc(listCls, sDisp));
+    // 3. In-chat Warm Amber badge hooks (UITableView + UICollectionView + IM Cell layoutSubviews + viewDidAppear)
+    NSMutableSet<NSString *> *hookedPairs = [NSMutableSet set];
+
+    void (^hookWillDisplayTable)(Class) = ^(Class cls) {
+        if (!cls) return;
+        SEL sel = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
+        Class owner = DAIROwnerClassForSelector(cls, sel);
+        NSString *pairKey = [NSString stringWithFormat:@"%@|tvDisp", NSStringFromClass(owner)];
+        if ([hookedPairs containsObject:pairKey]) return;
+        Method m = class_getInstanceMethod(owner, sel);
+        if (!m) return;
+        __block IMP capturedOrig = method_getImplementation(m);
+        IMP repl = imp_implementationWithBlock(^(id selfObj, UITableView *tv, UITableViewCell *cell, NSIndexPath *ip) {
+            if (capturedOrig) ((void (*)(id, SEL, id, id, id))capturedOrig)(selfObj, sel, tv, cell, ip);
+            DAIRUpdateBadgeForCell(cell);
+        });
+        IMP actual = DAISafeSwizzle(owner, sel, NO, 'v', "@@@", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [hookedPairs addObject:pairKey];
+            DAIRLogHook(NSStringFromClass(owner), @"tableView:willDisplayCell:forRowAtIndexPath:", YES, DAIRMethodTypeDesc(owner, sel));
+        } else {
+            imp_removeBlock(repl);
+        }
+    };
+
+    void (^hookWillDisplayCollection)(Class) = ^(Class cls) {
+        if (!cls) return;
+        SEL sel = @selector(collectionView:willDisplayCell:forItemAtIndexPath:);
+        Class owner = DAIROwnerClassForSelector(cls, sel);
+        NSString *pairKey = [NSString stringWithFormat:@"%@|cvDisp", NSStringFromClass(owner)];
+        if ([hookedPairs containsObject:pairKey]) return;
+        Method m = class_getInstanceMethod(owner, sel);
+        if (!m) return;
+        __block IMP capturedOrig = method_getImplementation(m);
+        IMP repl = imp_implementationWithBlock(^(id selfObj, UICollectionView *cv, UICollectionViewCell *cell, NSIndexPath *ip) {
+            if (capturedOrig) ((void (*)(id, SEL, id, id, id))capturedOrig)(selfObj, sel, cv, cell, ip);
+            DAIRUpdateBadgeForCell(cell);
+        });
+        IMP actual = DAISafeSwizzle(owner, sel, NO, 'v', "@@@", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [hookedPairs addObject:pairKey];
+            DAIRLogHook(NSStringFromClass(owner), @"collectionView:willDisplayCell:forItemAtIndexPath:", YES, DAIRMethodTypeDesc(owner, sel));
+        } else {
+            imp_removeBlock(repl);
+        }
+    };
+
+    void (^hookViewDidAppear)(Class) = ^(Class cls) {
+        if (!cls) return;
+        SEL sel = @selector(viewDidAppear:);
+        Class owner = DAIROwnerClassForSelector(cls, sel);
+        NSString *pairKey = [NSString stringWithFormat:@"%@|vda", NSStringFromClass(owner)];
+        if ([hookedPairs containsObject:pairKey]) return;
+        Method m = class_getInstanceMethod(owner, sel);
+        if (!m) return;
+        __block IMP capturedOrig = method_getImplementation(m);
+        IMP repl = imp_implementationWithBlock(^(id selfObj, BOOL animated) {
+            if (capturedOrig) ((void (*)(id, SEL, BOOL))capturedOrig)(selfObj, sel, animated);
+            DAIRScheduleVisibleChatBadgeRefresh();
+        });
+        IMP actual = DAISafeSwizzle(owner, sel, NO, 'v', "B", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [hookedPairs addObject:pairKey];
+            DAIRLogHook(NSStringFromClass(owner), @"viewDidAppear:", YES, DAIRMethodTypeDesc(owner, sel));
+        } else {
+            imp_removeBlock(repl);
+        }
+    };
+
+    void (^hookCellLayout)(Class) = ^(Class cls) {
+        if (!cls) return;
+        SEL sel = @selector(layoutSubviews);
+        Class owner = DAIROwnerClassForSelector(cls, sel);
+        NSString *ownerName = NSStringFromClass(owner);
+        if (![ownerName hasPrefix:@"AWEIM"] && ![ownerName hasPrefix:@"IESIM"]) return;
+        NSString *pairKey = [NSString stringWithFormat:@"%@|layout", ownerName];
+        if ([hookedPairs containsObject:pairKey]) return;
+        Method m = class_getInstanceMethod(owner, sel);
+        if (!m) return;
+        __block IMP capturedOrig = method_getImplementation(m);
+        IMP repl = imp_implementationWithBlock(^(id selfObj) {
+            if (capturedOrig) ((void (*)(id, SEL))capturedOrig)(selfObj, sel);
+            DAIRUpdateBadgeForCell((UIView *)selfObj);
+        });
+        IMP actual = DAISafeSwizzle(owner, sel, NO, 'v', "", repl);
+        if (actual) {
+            capturedOrig = actual;
+            [hookedPairs addObject:pairKey];
+            DAIRLogHook(ownerName, @"layoutSubviews", YES, DAIRMethodTypeDesc(owner, sel));
+        } else {
+            imp_removeBlock(repl);
+        }
+    };
+
+    NSArray<NSString *> *listVCNames = @[
+        @"AWEIMMessageListViewController",
+        @"IESIMMessageListViewController",
+        @"AWEIMMessageBaseViewController",
+        @"AWEIMChatViewController",
+        @"AWEIMMessageListComponent",
+        @"AWEIMMessageListCollectionViewComponent"
+    ];
+    for (NSString *vcName in listVCNames) {
+        Class c = NSClassFromString(vcName);
+        if (!c) continue;
+        hookWillDisplayTable(c);
+        hookWillDisplayCollection(c);
+        hookViewDidAppear(c);
+    }
+
+    NSArray<NSString *> *cellBaseNames = @[
+        @"AWEIMMessageBaseTableViewCell",
+        @"AWEIMMessageBaseCollectionViewCell",
+        @"AWEIMReusableCommonCell",
+        @"AWEIMBaseMessageTableViewCell",
+        @"AWEIMMessageTableViewCell",
+        @"AWEIMMessageCollectionViewCell",
+        @"AWEIMUserMessageTableViewCell",
+        @"AWEIMTextMessageTableViewCell",
+        @"IESIMMessageBaseTableViewCell",
+        @"IESIMMessageBaseCollectionViewCell"
+    ];
+    for (NSString *cn in cellBaseNames) {
+        Class c = NSClassFromString(cn);
+        if (c) hookCellLayout(c);
+    }
+
+    // Fallback runtime scan for any additional AWEIM/IESIM message cell base class (capped at 6)
+    unsigned int totalClasses = 0;
+    Class *allClasses = objc_copyClassList(&totalClasses);
+    if (allClasses) {
+        NSUInteger extraHooked = 0;
+        for (unsigned int i = 0; i < totalClasses && extraHooked < 6; i++) {
+            Class c = allClasses[i];
+            const char *rawName = class_getName(c);
+            if (!rawName) continue;
+            if (strncmp(rawName, "AWEIM", 5) != 0 && strncmp(rawName, "IESIM", 5) != 0) continue;
+            if (!strstr(rawName, "Cell")) continue;
+            if (!strstr(rawName, "Message") && !strstr(rawName, "ReusableCommon")) continue;
+            Class sup = class_getSuperclass(c);
+            BOOL isCellSubclass = NO;
+            while (sup) {
+                if (sup == [UITableViewCell class] || sup == [UICollectionViewCell class]) {
+                    isCellSubclass = YES;
+                    break;
+                }
+                sup = class_getSuperclass(sup);
+            }
+            if (!isCellSubclass) continue;
+            NSUInteger prevCnt = hookedPairs.count;
+            hookCellLayout(c);
+            if (hookedPairs.count > prevCnt) extraHooked++;
+        }
+        free(allClasses);
     }
 }
 
@@ -821,6 +1384,10 @@ static BOOL DAIRSwizzleDirect(Class startCls, SEL sel, char retCode, const char 
     [out appendFormat:@"虎渐渐抖音助手 v%@ · 私信防撤回挂载自检\n", [DAIConfig pluginVersion]];
     [out appendString:@"====================================\n"];
     [out appendFormat:@"当前状态：%@\n", [self summaryTextForCurrentConfig]];
+    [out appendFormat:@"角标贴附统计：已贴附 %lu 次 · 最近消息Cell=%@ · ID提取=%@\n",
+     (unsigned long)gDAIBadgesAttachedCount,
+     gDAILastSeenCellClass ?: @"未进入聊天页",
+     gDAILastCellHadIDs ? @"命中" : @"兜底文本匹配"];
     [out appendFormat:@"已检测 Hook 节点：%lu 项\n\n", (unsigned long)gDAIRecallHookLogs.count];
     for (NSString *line in gDAIRecallHookLogs) {
         [out appendFormat:@"%@\n", line];
