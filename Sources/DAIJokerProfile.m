@@ -2,6 +2,7 @@
 #import "DAIConfig.h"
 #import "DAIVideoExtractor.h"
 #import "DAISafeHook.h"
+#import "DAILongPressInjector.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -820,6 +821,7 @@ static void DAI_Hook_VCViewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (gOrig_VCViewDidAppear) {
         ((void (*)(id, SEL, BOOL))gOrig_VCViewDidAppear)(self, _cmd, animated);
     }
+    [DAILongPressInjector attachToPanelIfNeeded:(UIViewController *)self];
     if (DAIIsHomeVC(self)) {
         gLastHomeVC = (UIViewController *)self;
         DAIShowQuickJokerButtonOnProfileVC(nil);

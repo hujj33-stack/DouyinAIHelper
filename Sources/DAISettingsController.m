@@ -1410,26 +1410,44 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.title = @"使用说明";
     self.guideSections = @[
         @{
-            @"header": @"一、无水印解析与保存（零干扰·随用随取）",
-            @"body": @"• 刷到想保存的视频或图集时，可点右侧悬浮球选「📥 无水印解析与保存」，或三指双击呼出琥珀面板直接点击「无水印解析与保存」。\n"
-                     @"• 支持一键保存高清无水印视频、批量保存全量高清图集、提取原声 MP3/M4A 音频、保存高清作者头像、复制文案与无追踪纯净链接。"
+            @"header": @"一、三大快捷呼出方式（无需常驻悬浮球也能用）",
+            @"body": @"1. 【长按视频快捷菜单 · 推荐】：刷视频时直接长按视频画面，弹出菜单最上方（「推荐 / 转发到日常 / 合拍」上方）即可一键点选：\n"
+                     @"   • 获取作品数据（播放/点赞/属地/主页链接/下载原画）\n"
+                     @"   • 无水印保存视频 / 图集（高清原画/全量图集/原声/头像）\n"
+                     @"   • 识别当前原声音乐（免权限 Shazam 声纹识曲）\n"
+                     @"   • AI 分析当前视频（直出学习笔记，关悬浮球也能用）\n"
+                     @"   • 打开虎渐渐助手（直达琥珀控制面板）\n"
+                     @"2. 【抖音设置入口】：进入 抖音「我 → 右上角菜单 → 设置 → 虎渐渐抖音助手」。\n"
+                     @"3. 【任意界面三指双击】：在抖音任意页面用三根手指快速双击屏幕，随时呼出虎渐渐琥珀面板。"
         },
         @{
-            @"header": @"二、AI 视频分析助手与 Key 配置",
-            @"body": @"1. 在「AI 分析助手」里打开悬浮球开关（任意页面三指双击也可快速呼出助手面板）。\n"
+            @"header": @"二、作品详细数据与无水印解析保存",
+            @"body": @"• 作品详细数据：展示当前作品的作者头像（可一键保存）、昵称、抖音号、UID、secUID、获取时间、作品 ID、完整文案、发布属地、发布时间、播放量/点赞/评论/收藏/分享/下载量、作品链接与作者主页链接。\n"
+                     @"• 顶部「⬇ 下载原画」自动区分视频与多图图集并直接保存到系统相册；「📋 复制信息」一键复制全部数据与主页链接；任意链接也可单独点按复制。"
+        },
+        @{
+            @"header": @"三、播放与刷视频增强（40.6.0 实证适配）",
+            @"body": @"• 进入「播放与刷视频增强」可按需开启：自动连播下一条（打开评论/分享面板自动暂停）、默认播放倍速（1.25x/1.5x/2.0x，不干扰长按倍速且跳过图文/直播）、首页沉浸全屏（透明底栏）、防双指误触缩放清屏。\n"
+                     @"• 推荐流过滤支持跳过广告/DOU+投流、直播间预览与低赞视频（500~10000赞），仅作用于首页推荐流并内置防空屏保底，子页底部附「挂载状态自检」。"
+        },
+        @{
+            @"header": @"四、私信防撤回与琥珀档案馆",
+            @"body": @"• 关闭开关时零挂载，绝不触碰私信类；开启后严格原样透传所有正常私信，杜绝“请升级到最新版查看”。\n"
+                     @"• 对方撤回消息时自动保留原聊天内容、在气泡右上角贴「已防撤回」琥珀标签、顶部弹出简短提示，并归档最近 100 条撤回记录（支持点按复制与左滑删除）。"
+        },
+        @{
+            @"header": @"五、AI 视频分析助手与新手 Key / 中转配置",
+            @"body": @"1. 在「AI 分析助手」中填写任一家大模型的 API Key，即可通过长按视频菜单或悬浮球一键提炼视频学习笔记、爆款脚本或口播逐字稿，卡片支持右下角拖拽缩放与多轮追问。\n"
                      @"2. 【Key 区别】：\n"
                      @"   • DeepSeek 官方 Key：国内直连免 VPN，deepseek-flash 原生支持识图，deepseek-v4-pro 适合纯文案深度总结。\n"
                      @"   • Gemini / GPT 官方 Key：连官方地址需非港澳节点 VPN（美/日/新/台）；Google 原生接口支持直传完整视频流听口播。\n"
                      @"   • 第三方中转站 Key：将 Base URL 改为中转地址（调 Gemini 时开启「OpenAI 兼容格式」），多数国内中转可免 VPN 直连。"
         },
         @{
-            @"header": @"三、关注僵尸号 / 长期停更号清理",
-            @"body": @"• 进入「关注僵尸 / 停更号清理」设置停更阈值（90/180/365 天）与排除互关/密友，点击「开始扫描」分页检测，支持勾选后按 1.5~3 秒随机间隔安全批量取关。"
-        },
-        @{
-            @"header": @"四、“创作的原声”一键识曲与“变身小丑”",
-            @"body": @"• 一键识曲：播放页点悬浮球选「🎵 一键识曲」，自动读抖音曲库隐藏原曲或本地提取声纹直连 Shazam 识别，支持一键跳网易云 / QQ 音乐 / Apple Music。\n"
-                     @"• 变身小丑：打开他人主页点封面背景图右上角「🤡 变身」确认即可在本机原生「我」主页模拟对方资料与作品（已补全播放量，下拉刷新默认保持变身，可在设置里随时手动退出或开启下拉自动恢复）。"
+            @"header": @"六、关注僵尸号清理 · 一键识曲 · 变身小丑",
+            @"body": @"• 关注清理：原生识别当前登录账号，自动排除互关/密友，支持 90/180/365 天停更检测并以 1.5~3 秒随机间隔安全批量取关。\n"
+                     @"• 一键识曲：长按视频或点悬浮球选识曲，自动读抖音曲库或本地提声纹直连 Shazam（自签免权限可用），支持跳网易云 / QQ 音乐 / Apple Music。\n"
+                     @"• 变身小丑：打开他人主页点封面背景图右上角「🤡 变身」确认，即可在本机原生「我」主页模拟对方资料与作品（已补全播放量，下拉刷新默认保持变身）。"
         }
     ];
 }
@@ -1445,8 +1463,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
     ps.lineSpacing = 5.0;
     cell.textLabel.attributedText = [[NSAttributedString alloc] initWithString:self.guideSections[indexPath.section][@"body"] attributes:@{
-        NSFontAttributeName: [UIFont systemFontOfSize:14.0],
-        NSForegroundColorAttributeName: [UIColor labelColor],
+        NSFontAttributeName: [UIFont systemFontOfSize:13.8],
+        NSForegroundColorAttributeName: [DAITheme primaryText],
         NSParagraphStyleAttributeName: ps
     }];
     return cell;
@@ -1519,7 +1537,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.imageView.image = DAISymbolImage(@"doc.text.fill", DAIAccentTeal());
         } else {
             cell.textLabel.text = @"使用说明";
-            cell.detailTextLabel.text = @"四大核心功能使用教程与常见问题";
+            cell.detailTextLabel.text = @"长按视频菜单、八大核心功能与常见问题教程";
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"book.fill", [UIColor systemIndigoColor]);
         }
@@ -1669,7 +1687,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"纯净稳定版：零私信干扰、零启动卡顿、零全局网络劫持。任意界面三指双击屏幕也可快速呼出虎渐渐琥珀面板。";
+    if (section == 0) return @"刷视频时直接「长按视频画面」即可在顶部卡片一键获取作品数据、无水印保存、识曲、AI 分析或打开助手；任意界面三指双击也可快速呼出本面板。";
     return nil;
 }
 
