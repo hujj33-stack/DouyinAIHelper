@@ -20,8 +20,12 @@ static id gLastRoomCommonTemplate = nil;
 static id gLastRoomAnchorUser = nil;
 static id gLastRoomGiftMsgTemplate = nil;
 static id gLastRoomMemberMsgTemplate = nil;
+static id gLastRoomUserSeqMsgTemplate = nil;
 static id gHarvestedHighPayGrade = nil;
 static NSInteger gHarvestedHighPayGradeLevel = 0;
+static NSString *gLastTappedGiftArgClass = nil;
+static NSString *gLastDispatchedGiftSummary = nil;
+static NSString *gLastRealGiftSampleDesc = nil;
 
 static NSMutableDictionary<NSString *, id> *gGiftStructByID = nil; // giftIdStr -> HTSLiveGiftStruct
 static NSMutableArray<NSDictionary *> *gCapturedRareGiftMeta = nil; // persisted/in-memory rare gift records
@@ -197,6 +201,42 @@ static id DAILGBuildLiveImageWithURL(NSString *urlStr) {
     return img;
 }
 
+static id DAILGBuildLiveText(NSString *pattern, NSString * _Nullable fallbackText) {
+    Class txtCls = NSClassFromString(@"HTSLiveText");
+    if (!txtCls) return nil;
+    id t = nil;
+    @try { t = [[txtCls alloc] init]; } @catch (NSException *e) { return nil; }
+    if (!t) return nil;
+    DAILGSafeSet(t, @"defaultPattern", pattern ?: (fallbackText ?: @""));
+    DAILGSafeSet(t, @"key", @"");
+    return t;
+}
+
+static id DAILGBuildCustomPayGrade(void) {
+    NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
+    id pg = nil;
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id pgTemplate = gHarvestedHighPayGrade;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    if (pgTemplate && [pgTemplate respondsToSelector:@selector(copyWithZone:)]) {
+        @try { pg = [pgTemplate copy]; } @catch (NSException *e) { pg = nil; }
+    }
+    if (!pg) {
+        Class pgCls = NSClassFromString(@"HTSLivePayGrade");
+        if (pgCls) {
+            @try { pg = [[pgCls alloc] init]; } @catch (NSException *e) {}
+        }
+    }
+    if (pg) {
+        DAILGSafeSet(pg, @"level", @(lv));
+        DAILGSafeSet(pg, @"gradeLevel", @(lv));
+        DAILGSafeSet(pg, @"score", @(MAX(100000LL, (long long)lv * 50000LL)));
+        DAILGSafeSet(pg, @"totalDiamondCount", @(MAX(100000LL, (long long)lv * 50000LL)));
+        DAILGSafeSet(pg, @"name", [NSString stringWithFormat:@"Lv.%ld", (long)lv]);
+    }
+    return pg;
+}
+
 static id DAILGBuildFakeHTSLiveUser(void) {
     Class userCls = NSClassFromString(@"HTSLiveUser");
     if (!userCls) return nil;
@@ -233,29 +273,133 @@ static id DAILGBuildFakeHTSLiveUser(void) {
         DAILGSafeSet(u, @"avatarLarge", liveImg);
     }
 
-    // Build HTSLivePayGrade (prefer cloning a real harvested high-level payGrade template for authentic badge icons!)
-    id pg = nil;
-    os_unfair_lock_lock(&gDAILiveGiftLock);
-    id pgTemplate = gHarvestedHighPayGrade;
-    os_unfair_lock_unlock(&gDAILiveGiftLock);
-    if (pgTemplate && [pgTemplate respondsToSelector:@selector(copyWithZone:)]) {
-        @try { pg = [pgTemplate copy]; } @catch (NSException *e) { pg = nil; }
-    }
-    if (!pg) {
-        Class pgCls = NSClassFromString(@"HTSLivePayGrade");
-        if (pgCls) {
-            @try { pg = [[pgCls alloc] init]; } @catch (NSException *e) {}
-        }
-    }
+    id pg = DAILGBuildCustomPayGrade();
     if (pg) {
-        DAILGSafeSet(pg, @"level", @(lv));
-        DAILGSafeSet(pg, @"gradeLevel", @(lv));
-        DAILGSafeSet(pg, @"score", @(MAX(100000LL, (long long)lv * 50000LL)));
-        DAILGSafeSet(pg, @"totalDiamondCount", @(MAX(100000LL, (long long)lv * 50000LL)));
-        DAILGSafeSet(pg, @"name", [NSString stringWithFormat:@"Lv.%ld", (long)lv]);
         DAILGSafeSet(u, @"payGrade", pg);
     }
     return u;
+}
+
+static void DAILGShowRichLiveBanner(NSString *badgeText, NSString *mainText, BOOL isBigGift) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = [DAIVideoExtractor activeKeyWindow];
+        if (!win) return;
+
+        UIView *bar = [[UIView alloc] init];
+        bar.userInteractionEnabled = NO;
+        bar.backgroundColor = isBigGift
+            ? [UIColor colorWithRed:0.20 green:0.12 blue:0.04 alpha:0.94]
+            : [UIColor colorWithRed:0.13 green:0.10 blue:0.22 alpha:0.92];
+        bar.layer.cornerRadius = 18.0;
+        bar.layer.borderWidth = 1.2;
+        bar.layer.borderColor = (isBigGift ? [DAITheme amberAccent] : [UIColor colorWithRed:0.75 green:0.55 blue:1.0 alpha:0.9]).CGColor;
+        bar.layer.shadowColor = [DAITheme amberAccent].CGColor;
+        bar.layer.shadowOpacity = 0.45;
+        bar.layer.shadowRadius = 10.0;
+        bar.layer.shadowOffset = CGSizeZero;
+
+        UILabel *tag = [[UILabel alloc] init];
+        tag.text = [NSString stringWithFormat:@" %@ ", badgeText];
+        tag.font = [UIFont boldSystemFontOfSize:11.0];
+        tag.textColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
+        tag.backgroundColor = isBigGift ? [DAITheme amberAccent] : [UIColor colorWithRed:0.80 green:0.65 blue:1.0 alpha:1.0];
+        tag.layer.cornerRadius = 9.0;
+        tag.layer.masksToBounds = YES;
+        [tag sizeToFit];
+
+        UILabel *txt = [[UILabel alloc] init];
+        txt.text = mainText;
+        txt.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+        txt.textColor = [UIColor whiteColor];
+        [txt sizeToFit];
+
+        CGFloat maxW = win.bounds.size.width - 32.0;
+        CGFloat tagW = tag.bounds.size.width + 6.0;
+        CGFloat w = MIN(maxW, tagW + txt.bounds.size.width + 32.0);
+        CGFloat h = 36.0;
+        CGFloat y = win.safeAreaInsets.top + (isBigGift ? 94.0 : 138.0);
+        tag.frame = CGRectMake(10.0, (h - 20.0) * 0.5, tagW, 20.0);
+        txt.frame = CGRectMake(10.0 + tagW + 8.0, 0, w - tagW - 26.0, h);
+        [bar addSubview:tag];
+        [bar addSubview:txt];
+
+        bar.frame = CGRectMake(win.bounds.size.width + 20.0, y, w, h);
+        [win addSubview:bar];
+
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6 options:0 animations:^{
+            bar.frame = CGRectMake(16.0, y, w, h);
+        } completion:^(BOOL f) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.28 animations:^{
+                    bar.alpha = 0.0;
+                    bar.frame = CGRectMake(-w - 20.0, y, w, h);
+                } completion:^(BOOL f2) {
+                    [bar removeFromSuperview];
+                }];
+            });
+        }];
+    });
+}
+
+static id DAILGUnwrapGiftStruct(id rawGift) {
+    if (!rawGift) return nil;
+    Class structCls = NSClassFromString(@"HTSLiveGiftStruct");
+    if (structCls && [rawGift isKindOfClass:structCls]) return rawGift;
+    for (NSString *k in @[@"gift", @"giftStruct", @"giftModel", @"model", @"realGift", @"originGift"]) {
+        id sub = DAILGKVC(rawGift, k);
+        if (sub && (!structCls || [sub isKindOfClass:structCls])) return sub;
+    }
+    return rawGift;
+}
+
+static void DAILGInjectSelfIntoRoomUserSeqMessage(id seqMsg) {
+    if (!seqMsg || ![DAILiveLocalGift isCurrentlyActive] || ![DAIConfig shared].liveLocalSyncRankEnabled || gSessionContribution <= 0) return;
+    id ranks = DAILGKVC(seqMsg, @"ranksArray") ?: DAILGKVC(seqMsg, @"seatsArray");
+    if (![ranks isKindOfClass:[NSMutableArray class]] || ((NSMutableArray *)ranks).count == 0) return;
+    NSMutableArray *arr = (NSMutableArray *)ranks;
+    id first = arr.firstObject;
+    if (!first || ![first respondsToSelector:@selector(copyWithZone:)]) return;
+    id myEntry = nil;
+    @try { myEntry = [first copy]; } @catch (NSException *e) { return; }
+    if (!myEntry) return;
+
+    id fakeU = DAILGBuildFakeHTSLiveUser();
+    if (fakeU) DAILGSafeSet(myEntry, @"user", fakeU);
+    DAILGSafeSet(myEntry, @"score", @(gSessionContribution));
+    DAILGSafeSet(myEntry, @"rank", @(1));
+
+    NSString *myUid = DAILGStr(DAILGKVC(DAILGRealLoginUser(), @"userID"));
+    NSMutableIndexSet *dups = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < arr.count; i++) {
+        id eu = DAILGKVC(arr[i], @"user");
+        NSString *euid = DAILGStr(DAILGKVC(eu, @"id_p") ?: DAILGKVC(eu, @"userID"));
+        if (myUid.length > 0 && [euid isEqualToString:myUid]) [dups addIndex:i];
+    }
+    if (dups.count > 0) [arr removeObjectsAtIndexes:dups];
+    [arr insertObject:myEntry atIndex:0];
+}
+
+static void DAILGTriggerFakeRankUpdateNow(void) {
+    id dispatcher = gActiveLiveDispatcher;
+    if (!dispatcher || ![DAILiveLocalGift isCurrentlyActive] || ![DAIConfig shared].liveLocalSyncRankEnabled || gSessionContribution <= 0) return;
+    SEL addFakeSel = NSSelectorFromString(@"addFakeMessage:");
+    if (![dispatcher respondsToSelector:addFakeSel]) return;
+
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id tpl = gLastRoomUserSeqMsgTemplate;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    if (!tpl || ![tpl respondsToSelector:@selector(copyWithZone:)]) return;
+
+    id seqCopy = nil;
+    @try { seqCopy = [tpl copy]; } @catch (NSException *e) { return; }
+    if (!seqCopy) return;
+    id cm = DAILGBuildFreshCommonWithMethod(@"WebcastRoomUserSeqMessage");
+    if (cm) DAILGSafeSet(seqCopy, @"common", cm);
+    DAILGInjectSelfIntoRoomUserSeqMessage(seqCopy);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { ((void (*)(id, SEL, id))objc_msgSend)(dispatcher, addFakeSel, seqCopy); } @catch (NSException *e) {}
+    });
 }
 
 static id DAILGBuildFreshCommonWithMethod(NSString *methodName) {
@@ -392,12 +536,17 @@ static void DAILGDispatchLocalEnterBanner(void) {
             ((void (*)(id, SEL, id))objc_msgSend)(dispatcher, addFakeSel, msg);
         } @catch (NSException *e) {}
     });
+
+    DAILGShowRichLiveBanner([NSString stringWithFormat:@"Lv.%ld 神豪进场", (long)[DAIConfig shared].liveLocalWealthLevel],
+                            [NSString stringWithFormat:@"%@ 闪耀进入直播间", DAILGEffectiveDisplayNickname()],
+                            NO);
 }
 
 static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFallback, NSUInteger count, id _Nullable toUserArg) {
     if (![DAILiveLocalGift isCurrentlyActive]) return NO;
 
-    id gift = giftStruct ?: DAILGLookupGiftStructByID(giftIdFallback);
+    gLastTappedGiftArgClass = giftStruct ? NSStringFromClass([giftStruct class]) : @"(nil)";
+    id gift = DAILGUnwrapGiftStruct(giftStruct) ?: DAILGLookupGiftStructByID(giftIdFallback);
     long long gid = giftIdFallback;
     if (gid <= 0 && gift) {
         gid = DAILGLong(DAILGKVC(gift, @"id_p") ?: DAILGKVC(gift, @"giftID") ?: DAILGKVC(gift, @"giftId"));
@@ -418,7 +567,7 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
         os_unfair_lock_unlock(&gDAILiveGiftLock);
         return YES;
     }
-    if (gLastComboGiftID && [gLastComboGiftID isEqualToString:gidStr] && (now - gLastComboTime) < 3.5) {
+    if (gLastComboGiftID && [gLastComboGiftID isEqualToString:gidStr] && (now - gLastComboTime) < 4.0) {
         gCurrentComboCount += (NSInteger)effectiveCount;
     } else {
         gLastComboGiftID = gidStr;
@@ -436,7 +585,6 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
     if (curBal >= totalCost) {
         cfg.liveLocalDiamondCurrent = curBal - totalCost;
     } else {
-        // Auto-refill to configured balance so preview never gets stuck!
         cfg.liveLocalDiamondCurrent = MAX(0, cfg.liveLocalDiamondConfigured - totalCost);
     }
 
@@ -465,8 +613,15 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
     }
     if (!fakeMsg) return YES;
 
+    NSString *nick = DAILGEffectiveDisplayNickname();
+    NSString *descPattern = [NSString stringWithFormat:@"%@ 送出了 %@ ×%ld", nick, giftName, (long)comboCnt];
     id common = DAILGBuildFreshCommonWithMethod(@"WebcastGiftMessage");
-    if (common) DAILGSafeSet(fakeMsg, @"common", common);
+    if (common) {
+        DAILGSafeSet(common, @"describe", descPattern);
+        id dispTxt = DAILGBuildLiveText(descPattern, descPattern);
+        if (dispTxt) DAILGSafeSet(common, @"displayText", dispTxt);
+        DAILGSafeSet(fakeMsg, @"common", common);
+    }
 
     id senderUser = DAILGBuildFakeHTSLiveUser();
     if (senderUser) DAILGSafeSet(fakeMsg, @"user", senderUser);
@@ -476,42 +631,55 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
 
     if (gift) DAILGSafeSet(fakeMsg, @"gift", gift);
     if (gid > 0) DAILGSafeSet(fakeMsg, @"giftId", @(gid));
+    long long groupIdVal = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
+    DAILGSafeSet(fakeMsg, @"groupId", @(groupIdVal));
     DAILGSafeSet(fakeMsg, @"comboCount", @(comboCnt));
     DAILGSafeSet(fakeMsg, @"groupCount", @(effectiveCount));
     DAILGSafeSet(fakeMsg, @"repeatCount", @(comboCnt));
     DAILGSafeSet(fakeMsg, @"repeatEnd", @(0));
     DAILGSafeSet(fakeMsg, @"totalCount", @(comboCnt));
+    DAILGSafeSet(fakeMsg, @"sendType", @(0));
     DAILGSafeSet(fakeMsg, @"clientGiftSource", @(0));
+    DAILGSafeSet(fakeMsg, @"forceDisplayEffects", @(1));
+    DAILGSafeSet(fakeMsg, @"fanTicketCount", @(totalCost));
+    DAILGSafeSet(fakeMsg, @"roomFanTicketCount", @(gSessionContribution));
 
-    // Attach trayInfo if needed
-    if (!DAILGKVC(fakeMsg, @"trayInfo")) {
-        Class trayCls = NSClassFromString(@"HTSLiveGiftTrayInfo");
-        if (trayCls) {
-            id ti = nil;
-            @try { ti = [[trayCls alloc] init]; } @catch (NSException *e) {}
-            if (ti) {
-                DAILGSafeSet(ti, @"trayDisplayText", [NSString stringWithFormat:@"送出 %@", giftName]);
-                DAILGSafeSet(fakeMsg, @"trayInfo", ti);
-            }
+    // Attach proper HTSLiveGiftTrayInfo with HTSLiveText (NOT raw NSString!)
+    Class trayCls = NSClassFromString(@"HTSLiveGiftTrayInfo");
+    if (trayCls) {
+        id ti = nil;
+        @try { ti = [[trayCls alloc] init]; } @catch (NSException *e) {}
+        if (ti) {
+            id trayTxt = DAILGBuildLiveText([NSString stringWithFormat:@"送出 %@", giftName], giftName);
+            if (trayTxt) DAILGSafeSet(ti, @"trayDisplayText", trayTxt);
+            DAILGSafeSet(ti, @"canMirror", @YES);
+            DAILGSafeSet(fakeMsg, @"trayInfo", ti);
         }
     }
+
+    gLastDispatchedGiftSummary = [NSString stringWithFormat:@"%@ (id=%lld, cls=%@, eff=%lld, room=%lld)",
+                                  giftName, gid, gift ? NSStringFromClass([gift class]) : @"nil",
+                                  gift ? DAILGLong(DAILGKVC(gift, @"primaryEffectId")) : 0LL,
+                                  common ? DAILGLong(DAILGKVC(common, @"roomId")) : 0LL];
 
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             ((void (*)(id, SEL, id))objc_msgSend)(dispatcher, addFakeSel, fakeMsg);
         } @catch (NSException *e) {}
 
-        // Refresh gift store wallet UI if available
+        // Refresh gift store wallet UI & online audience rank immediately
         id store = gLastGiftStore;
         SEL updSel = NSSelectorFromString(@"diamondHasUpdated");
         if (store && [store respondsToSelector:updSel]) {
             @try { ((void (*)(id, SEL))objc_msgSend)(store, updSel); } @catch (NSException *e) {}
         }
+        DAILGTriggerFakeRankUpdateNow();
     });
 
-    if (totalCost >= 1000 && cfg.liveLocalEnterBannerEnabled) {
-        DAILGShowLiveToast([NSString stringWithFormat:@"🎁 %@ 豪掷 %@ ×%lu（-%@ 虚拟钻 · 零扣真钻）",
-                            DAILGEffectiveDisplayNickname(), giftName, (unsigned long)effectiveCount, DAILGFormatCommas(totalCost)]);
+    if (totalCost >= 500 && cfg.liveLocalEnterBannerEnabled) {
+        DAILGShowRichLiveBanner([NSString stringWithFormat:@"Lv.%ld 豪掷大礼", (long)cfg.liveLocalWealthLevel],
+                                [NSString stringWithFormat:@"%@ 送出 %@ ×%ld（-%@ 虚拟钻）", nick, giftName, (long)comboCnt, DAILGFormatCommas(totalCost)],
+                                YES);
     }
     return YES;
 }
@@ -547,16 +715,26 @@ static void DAILGObserveIncomingLiveMessage(id dispatcher, id msg) {
         os_unfair_lock_unlock(&gDAILiveGiftLock);
     }
 
-    // Harvest high-level payGrade template from any live message user
+    // Harvest ANY payGrade template with level >= 1 (preferring highest level seen in room) so badges ALWAYS render with genuine icons!
     id msgUser = DAILGKVC(msg, @"user");
     if (msgUser) {
         id pg = DAILGKVC(msgUser, @"payGrade");
         NSInteger lv = (NSInteger)DAILGLong(DAILGKVC(pg, @"level"));
-        if (pg && lv >= 40 && lv >= gHarvestedHighPayGradeLevel) {
+        if (pg && lv >= 1 && lv >= gHarvestedHighPayGradeLevel) {
             os_unfair_lock_lock(&gDAILiveGiftLock);
             gHarvestedHighPayGrade = pg;
             gHarvestedHighPayGradeLevel = lv;
             os_unfair_lock_unlock(&gDAILiveGiftLock);
+        }
+        // Stamp configured wealth level badge onto OUR OWN real public chat messages!
+        if ([DAILiveLocalGift isCurrentlyActive]) {
+            NSString *myUid = DAILGStr(DAILGKVC(DAILGRealLoginUser(), @"userID"));
+            NSString *mUid = DAILGStr(DAILGKVC(msgUser, @"id_p") ?: DAILGKVC(msgUser, @"userID"));
+            if (myUid.length > 0 && [mUid isEqualToString:myUid]) {
+                id customPG = DAILGBuildCustomPayGrade();
+                if (customPG) DAILGSafeSet(msgUser, @"payGrade", customPG);
+                DAILGSafeSet(msgUser, @"level", @([DAIConfig shared].liveLocalWealthLevel));
+            }
         }
     }
 
@@ -568,11 +746,28 @@ static void DAILGObserveIncomingLiveMessage(id dispatcher, id msg) {
         os_unfair_lock_lock(&gDAILiveGiftLock);
         if (!gLastRoomGiftMsgTemplate) gLastRoomGiftMsgTemplate = msg;
         if (toU && !gLastRoomAnchorUser) gLastRoomAnchorUser = toU;
+        if (!gLastRealGiftSampleDesc) {
+            id cObj = DAILGKVC(msg, @"common");
+            gLastRealGiftSampleDesc = [NSString stringWithFormat:@"method=%@ gid=%lld grp=%lld rep=%lld end=%lld sendType=%lld hasGift=%d hasTray=%d",
+                                       DAILGStr(DAILGKVC(cObj, @"method")),
+                                       DAILGLong(DAILGKVC(msg, @"giftId")),
+                                       DAILGLong(DAILGKVC(msg, @"groupId")),
+                                       DAILGLong(DAILGKVC(msg, @"repeatCount")),
+                                       DAILGLong(DAILGKVC(msg, @"repeatEnd")),
+                                       DAILGLong(DAILGKVC(msg, @"sendType")),
+                                       giftObj ? 1 : 0,
+                                       DAILGKVC(msg, @"trayInfo") ? 1 : 0];
+        }
         os_unfair_lock_unlock(&gDAILiveGiftLock);
     } else if ([cn isEqualToString:@"HTSLiveMemberMessage"]) {
         os_unfair_lock_lock(&gDAILiveGiftLock);
         if (!gLastRoomMemberMsgTemplate) gLastRoomMemberMsgTemplate = msg;
         os_unfair_lock_unlock(&gDAILiveGiftLock);
+    } else if ([cn isEqualToString:@"HTSLiveRoomUserSeqMessage"]) {
+        os_unfair_lock_lock(&gDAILiveGiftLock);
+        gLastRoomUserSeqMsgTemplate = msg;
+        os_unfair_lock_unlock(&gDAILiveGiftLock);
+        DAILGInjectSelfIntoRoomUserSeqMessage(msg);
     }
 }
 
@@ -1301,6 +1496,9 @@ static void DAILGInstallVerifiedHooks(void) {
     [out appendFormat:@"直播间分发器：%@\n", gActiveLiveDispatcher ? NSStringFromClass([gActiveLiveDispatcher class]) : @"尚未进入直播间"];
     [out appendFormat:@"本场累计贡献：%lld 钻 · 本地送出 %lu 次\n", [self currentSessionContribution], (unsigned long)gLocalGiftsSentCount];
     [out appendFormat:@"硬锁阻断真实送礼：%lu 次 · 捕获稀有礼物：%lu 个\n", (unsigned long)gRealBillingBlockedCount, (unsigned long)[self capturedRareGiftCount]];
+    [out appendFormat:@"徽章模板等级：Lv.%ld · 榜一模板：%@\n", (long)gHarvestedHighPayGradeLevel, gLastRoomUserSeqMsgTemplate ? @"已捕获" : @"待捕获"];
+    [out appendFormat:@"最近送礼参数类：%@ · 派发详情：%@\n", gLastTappedGiftArgClass ?: @"无", gLastDispatchedGiftSummary ?: @"无"];
+    [out appendFormat:@"真实礼物样本：%@\n", gLastRealGiftSampleDesc ?: @"本场暂无他人送礼"];
     [out appendFormat:@"已挂载 40.6.0 节点 (%lu 项)：\n", (unsigned long)gDAILiveGiftHookLogs.count];
     for (NSString *line in gDAILiveGiftHookLogs) {
         [out appendFormat:@"%@\n", line];

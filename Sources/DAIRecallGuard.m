@@ -36,26 +36,34 @@ static NSString *DAIRMessageVaultFilePath(void) {
 
 static NSDictionary *DAIRSanitizeDictForPlist(NSDictionary *dict);
 
-static void DAIRScheduleAsyncVaultFlush(void) {
-    if (gDAIRVaultFlushScheduled) return;
-    gDAIRVaultFlushScheduled = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), gDAIRecallStateQueue, ^{
-        gDAIRVaultFlushScheduled = NO;
-        if (gDAIMemoryContentMap.count == 0) return;
-        NSMutableDictionary *toSave = [NSMutableDictionary dictionary];
-        NSArray *keys = gDAIMemoryContentMap.allKeys;
-        NSUInteger start = (keys.count > 220) ? (keys.count - 220) : 0;
-        for (NSUInteger i = start; i < keys.count; i++) {
-            NSString *k = keys[i];
-            NSDictionary *v = gDAIMemoryContentMap[k];
-            if ([v isKindOfClass:[NSDictionary class]]) {
-                toSave[k] = DAIRSanitizeDictForPlist(v);
-            }
+static void DAIRFlushVaultNowSync(BOOL backgroundWrite) {
+    if (gDAIMemoryContentMap.count == 0) return;
+    NSMutableDictionary *toSave = [NSMutableDictionary dictionary];
+    NSArray *keys = gDAIMemoryContentMap.allKeys;
+    NSUInteger start = (keys.count > 260) ? (keys.count - 260) : 0;
+    for (NSUInteger i = start; i < keys.count; i++) {
+        NSString *k = keys[i];
+        NSDictionary *v = gDAIMemoryContentMap[k];
+        if ([v isKindOfClass:[NSDictionary class]]) {
+            toSave[k] = DAIRSanitizeDictForPlist(v);
         }
-        NSString *path = DAIRMessageVaultFilePath();
+    }
+    NSString *path = DAIRMessageVaultFilePath();
+    if (backgroundWrite) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             [toSave writeToFile:path atomically:YES];
         });
+    } else {
+        [toSave writeToFile:path atomically:YES];
+    }
+}
+
+static void DAIRScheduleAsyncVaultFlush(void) {
+    if (gDAIRVaultFlushScheduled) return;
+    gDAIRVaultFlushScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), gDAIRecallStateQueue, ^{
+        gDAIRVaultFlushScheduled = NO;
+        DAIRFlushVaultNowSync(YES);
     });
 }
 
@@ -92,7 +100,7 @@ static void DAIRInitStateOnce(void) {
         gDAIRecalledSummaryTexts = [NSMutableSet set];
         gDAIToastedKeySet = [NSMutableSet set];
 
-        // Reload persisted recent IM message vault (last ~220 messages) so offline recalls of already-synced messages still work after app kill!
+        // Reload persisted recent IM message vault (last ~260 messages) so offline recalls of already-synced messages still work after app kill!
         NSDictionary *vaultMap = [NSDictionary dictionaryWithContentsOfFile:DAIRMessageVaultFilePath()];
         if ([vaultMap isKindOfClass:[NSDictionary class]]) {
             for (NSString *k in vaultMap) {
@@ -102,6 +110,14 @@ static void DAIRInitStateOnce(void) {
                 }
             }
         }
+
+        // Flush vault synchronously whenever app moves to background so killing Douyin never drops recent cached messages!
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification * _Nonnull note) {
+            dispatch_sync(gDAIRecallStateQueue, ^{ DAIRFlushVaultNowSync(NO); });
+        }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification * _Nonnull note) {
+            dispatch_sync(gDAIRecallStateQueue, ^{ DAIRFlushVaultNowSync(NO); });
+        }];
 
         // Reload persisted recalled content snapshots (last 60) so re-entering chat after restart still shows original
         NSDictionary *savedMap = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kDAIRecallContentCacheKey];
@@ -324,15 +340,20 @@ static void DAIRCacheValidContent(id msg, NSDictionary *content) {
     NSDictionary *copyDict = [content copy];
     objc_setAssociatedObject(msg, &kDAIAssocSavedContentKey, copyDict, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
+    NSMutableSet<NSString *> *allIds = [NSMutableSet set];
+    DAIRCollectAllIDsFromObject(msg, allIds);
     NSString *msgKey = DAIRMessageKeyForTIMX(msg);
-    if (msgKey.length == 0) return;
+    if (msgKey.length > 0) [allIds addObject:msgKey];
+    if (allIds.count == 0) return;
 
     dispatch_sync(gDAIRecallStateQueue, ^{
-        gDAIMemoryContentMap[msgKey] = copyDict;
-        // Keep in-memory dictionary bounded to 800 most recent messages (lightweight!)
-        if (gDAIMemoryContentMap.count > 850) {
+        for (NSString *k in allIds) {
+            gDAIMemoryContentMap[k] = copyDict;
+        }
+        // Keep in-memory dictionary bounded to 900 keys (lightweight!)
+        if (gDAIMemoryContentMap.count > 950) {
             NSArray *allKeys = gDAIMemoryContentMap.allKeys;
-            NSInteger toRemove = (NSInteger)allKeys.count - 600;
+            NSInteger toRemove = (NSInteger)allKeys.count - 650;
             for (NSInteger i = 0; i < toRemove; i++) {
                 NSString *rk = allKeys[i];
                 if (![gDAIRecalledKeySet containsObject:rk]) {
@@ -349,12 +370,18 @@ static NSDictionary *DAIRLookupCachedContent(id msg) {
     id assoc = objc_getAssociatedObject(msg, &kDAIAssocSavedContentKey);
     if (DAIRContentIsValidSnapshot(assoc)) return (NSDictionary *)assoc;
 
+    NSMutableSet<NSString *> *allIds = [NSMutableSet set];
+    DAIRCollectAllIDsFromObject(msg, allIds);
     NSString *msgKey = DAIRMessageKeyForTIMX(msg);
-    if (msgKey.length == 0) return nil;
+    if (msgKey.length > 0) [allIds addObject:msgKey];
+    if (allIds.count == 0) return nil;
     DAIRInitStateOnce();
     __block NSDictionary *found = nil;
     dispatch_sync(gDAIRecallStateQueue, ^{
-        found = gDAIMemoryContentMap[msgKey];
+        for (NSString *k in allIds) {
+            NSDictionary *v = gDAIMemoryContentMap[k];
+            if (DAIRContentIsValidSnapshot(v)) { found = v; break; }
+        }
     });
     return DAIRContentIsValidSnapshot(found) ? found : nil;
 }
