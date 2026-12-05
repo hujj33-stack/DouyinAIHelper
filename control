@@ -1,8 +1,8 @@
 Package: com.hujianjian.douyinhelper
 Name: 虎渐渐抖音助手
-Version: 1.0.3
+Version: 1.0.4
 Architecture: iphoneos-arm64
-Description: 虎渐渐抖音助手 v1.0.3（基于 DYYY 开源拓展，适配抖音 40.6.0）：新增直播间「本地刷礼」（零扣真钻硬锁、官方全屏大礼特效、Lv.1~75 财富等级、榜一同步、神豪进场横幅与稀有礼物捕获库）；升级消息防撤回持久缓存并修复顶部通知 4 个 Bug。零 CydiaSubstrate 依赖。
+Description: 虎渐渐抖音助手 v1.0.4（基于 DYYY 开源拓展，适配抖音 40.6.0）：新增关注/点赞/收藏二次确认防误触、直播间右上角原生实时人数显示、移除三指呼出；内置本地刷礼、小熊快捷悬浮球、TikHub 单 Key 播放量、消息防撤回等全套功能。零 CydiaSubstrate 依赖。
 Maintainer: 虎渐渐
 Author: 虎渐渐
 Section: Tweaks

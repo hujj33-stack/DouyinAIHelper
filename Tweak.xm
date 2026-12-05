@@ -10,43 +10,7 @@
 #import "DAIRecallGuard.h"
 #import "DAILongPressInjector.h"
 #import "DAILiveLocalGift.h"
-
-@interface DAIGestureBridge : NSObject
-+ (instancetype)shared;
-- (void)installFallbackGestureIfNeededInWindow:(UIWindow *)window;
-@end
-
-@implementation DAIGestureBridge
-
-+ (instancetype)shared {
-    static DAIGestureBridge *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        inst = [[DAIGestureBridge alloc] init];
-    });
-    return inst;
-}
-
-- (void)installFallbackGestureIfNeededInWindow:(UIWindow *)window {
-    if (!window) return;
-    for (UIGestureRecognizer *gr in window.gestureRecognizers) {
-        if ([gr.name isEqualToString:@"DAITripleFingerSettingsGesture"]) {
-            return;
-        }
-    }
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTripleFingerDoubleTap)];
-    tap.numberOfTouchesRequired = 3;
-    tap.numberOfTapsRequired = 2;
-    tap.cancelsTouchesInView = NO;
-    tap.name = @"DAITripleFingerSettingsGesture";
-    [window addGestureRecognizer:tap];
-}
-
-- (void)handleTripleFingerDoubleTap {
-    [DAISettingsController presentFromTopViewController];
-}
-
-@end
+#import "DAIConfirmGuard.h"
 
 %ctor {
     @autoreleasepool {
@@ -58,6 +22,7 @@
             [DAIRecallGuard installIfEnabled];
             [DAILongPressInjector install];
             [DAILiveLocalGift installIfEnabled];
+            [DAIConfirmGuard installIfNeeded];
         });
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
@@ -67,7 +32,6 @@
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIWindow *win = [DAIVideoExtractor activeKeyWindow];
                 if (!win) return;
-                [[DAIGestureBridge shared] installFallbackGestureIfNeededInWindow:win];
                 [DAIFloatingButton syncVisibilityWithConfig];
                 [DAINoticeView showFirstLaunchNoticeIfNeededInWindow:win];
             });
