@@ -15,6 +15,19 @@ static const NSInteger kDAIRecallBadgeTag = 948791;
 static const char kDAIAssocSavedContentKey = 0;
 static const char kDAIAssocWasRecalledKey = 0;
 static BOOL gDAIRVaultFlushScheduled = NO;
+static BOOL gDAIRecallInstalled = NO;
+static NSMutableArray<NSString *> *gDAIRecallHookLogs = nil;
+static dispatch_queue_t gDAIRecallStateQueue = nil;
+static NSMutableDictionary<NSString *, NSDictionary *> *gDAIMemoryContentMap = nil; // msgKey -> original content dict
+static NSMutableSet<NSString *> *gDAIRecalledKeySet = nil;                           // all normalized recalled IDs
+static NSMutableSet<NSString *> *gDAIRecalledSummaryTexts = nil;                     // fallback exact texts (only when cell hides IDs)
+static NSMutableSet<NSString *> *gDAIToastedKeySet = nil;                            // dedupe toast per msgKey
+static BOOL gDAIRUpdatingCellBadge = NO;
+static NSString *gDAILastSeenCellClass = nil;
+static BOOL gDAILastCellHadIDs = NO;
+static NSUInteger gDAIBadgesAttachedCount = 0;
+static __weak UIView *gDAIActiveRecallToastBanner = nil;
+static uint64_t gDAIRecallToastGen = 0;
 
 static NSString *DAIRMessageVaultFilePath(void) {
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
@@ -45,20 +58,6 @@ static void DAIRScheduleAsyncVaultFlush(void) {
         });
     });
 }
-
-static BOOL gDAIRecallInstalled = NO;
-static NSMutableArray<NSString *> *gDAIRecallHookLogs = nil;
-static dispatch_queue_t gDAIRecallStateQueue = nil;
-static NSMutableDictionary<NSString *, NSDictionary *> *gDAIMemoryContentMap = nil; // msgKey -> original content dict
-static NSMutableSet<NSString *> *gDAIRecalledKeySet = nil;                           // all normalized recalled IDs
-static NSMutableSet<NSString *> *gDAIRecalledSummaryTexts = nil;                     // fallback exact texts (only when cell hides IDs)
-static NSMutableSet<NSString *> *gDAIToastedKeySet = nil;                            // dedupe toast per msgKey
-static BOOL gDAIRUpdatingCellBadge = NO;
-static NSString *gDAILastSeenCellClass = nil;
-static BOOL gDAILastCellHadIDs = NO;
-static NSUInteger gDAIBadgesAttachedCount = 0;
-static __weak UIView *gDAIActiveRecallToastBanner = nil;
-static uint64_t gDAIRecallToastGen = 0;
 
 // Direct lock-free static IMPs captured BEFORE method_setImplementation (zero race, zero dict lookup on TIMX background threads!)
 static IMP gOrig_TIMX_SetContent = NULL;
