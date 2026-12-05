@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <os/lock.h>
+#import <string.h>
 
 #pragma mark - Global Runtime State
 
@@ -378,6 +379,8 @@ static void DAILGInjectSelfIntoRoomUserSeqMessage(id seqMsg) {
     if (dups.count > 0) [arr removeObjectsAtIndexes:dups];
     [arr insertObject:myEntry atIndex:0];
 }
+
+static id DAILGBuildFreshCommonWithMethod(NSString *methodName);
 
 static void DAILGTriggerFakeRankUpdateNow(void) {
     id dispatcher = gActiveLiveDispatcher;
@@ -1006,6 +1009,71 @@ static void DAILGInstallVerifiedHooks(void) {
             if (actual) { origAud = actual; DAILGLogHook(@"IESLiveAudienceListModel", selName, YES, DAILGMethodDesc(audCls, sAud)); }
             else { imp_removeBlock(replAud); }
         }
+    }
+
+    // 7. Suppress automatic GiftPanel close right after tapping Send (< 0.70s window; manual tap outside still closes!)
+    unsigned int totalCls = 0;
+    Class *allCls = objc_copyClassList(&totalCls);
+    if (allCls) {
+        NSMutableSet<NSString *> *hookedHideKeys = [NSMutableSet set];
+        NSArray<NSString *> *voidHideSels = @[@"hidePanel", @"hideGiftPanel", @"dismissGiftPanel", @"closeGiftPanel", @"hideGiftView", @"dismissPanel"];
+        NSArray<NSString *> *boolHideSels = @[@"hidePanel:", @"hideGiftPanel:", @"hidePanelWithAnimated:", @"hideGiftPanelWithAnimated:", @"dismissPanelWithAnimated:"];
+        NSUInteger hideHookCount = 0;
+        for (unsigned int i = 0; i < totalCls && hideHookCount < 14; i++) {
+            const char *rawName = class_getName(allCls[i]);
+            if (!rawName) continue;
+            if (strncmp(rawName, "IESLive", 7) != 0 && strncmp(rawName, "HTSLive", 7) != 0) continue;
+            if (!strstr(rawName, "GiftPanel") && !strstr(rawName, "GiftModule") && !strstr(rawName, "GiveGift")) continue;
+            Class c = allCls[i];
+            NSString *cn = [NSString stringWithUTF8String:rawName];
+            for (NSString *sn in voidHideSels) {
+                SEL sel = NSSelectorFromString(sn);
+                Method m = class_getInstanceMethod(c, sel);
+                if (!m) continue;
+                NSString *hk = [NSString stringWithFormat:@"%@|%@", cn, sn];
+                if ([hookedHideKeys containsObject:hk]) continue;
+                __block IMP origH = method_getImplementation(m);
+                IMP replH = imp_implementationWithBlock(^(id selfObj) {
+                    if ([DAILiveLocalGift isCurrentlyActive] && ([NSDate timeIntervalSinceReferenceDate] - gLastComboTime) < 0.70) {
+                        return;
+                    }
+                    if (origH) ((void (*)(id, SEL))origH)(selfObj, sel);
+                });
+                IMP actual = DAISafeSwizzle(c, sel, NO, 'v', "", replH);
+                if (actual) {
+                    origH = actual;
+                    [hookedHideKeys addObject:hk];
+                    hideHookCount++;
+                    DAILGLogHook(cn, sn, YES, @"(防送礼关栏)");
+                } else {
+                    imp_removeBlock(replH);
+                }
+            }
+            for (NSString *sn in boolHideSels) {
+                SEL sel = NSSelectorFromString(sn);
+                Method m = class_getInstanceMethod(c, sel);
+                if (!m) continue;
+                NSString *hk = [NSString stringWithFormat:@"%@|%@", cn, sn];
+                if ([hookedHideKeys containsObject:hk]) continue;
+                __block IMP origH = method_getImplementation(m);
+                IMP replH = imp_implementationWithBlock(^(id selfObj, BOOL anim) {
+                    if ([DAILiveLocalGift isCurrentlyActive] && ([NSDate timeIntervalSinceReferenceDate] - gLastComboTime) < 0.70) {
+                        return;
+                    }
+                    if (origH) ((void (*)(id, SEL, BOOL))origH)(selfObj, sel, anim);
+                });
+                IMP actual = DAISafeSwizzle(c, sel, NO, 'v', "B", replH);
+                if (actual) {
+                    origH = actual;
+                    [hookedHideKeys addObject:hk];
+                    hideHookCount++;
+                    DAILGLogHook(cn, sn, YES, @"(防送礼关栏)");
+                } else {
+                    imp_removeBlock(replH);
+                }
+            }
+        }
+        free(allCls);
     }
 }
 
