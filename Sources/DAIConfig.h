@@ -117,9 +117,6 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL autoSparkShowToast;
 @property (nonatomic, assign) BOOL autoSparkShowAllDoneToast;
 
-// v1.0.4 Voice Forward (语音转发 · 跨单聊/群聊原生重传)
-@property (nonatomic, assign) BOOL voiceForwardEnabled;
-
 // v1.0.4 Feed Video Exact Publish Time & IP/Location Label (播放页固定位置精确发布时间+属地)
 @property (nonatomic, assign) BOOL videoMetaLabelEnabled;
 

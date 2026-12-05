@@ -15,7 +15,6 @@
 #import "DAIRecallGuard.h"
 #import "DAIConfirmGuard.h"
 #import "DAIAutoSpark.h"
-#import "DAIVoiceForwarder.h"
 
 static NSString * const kDAIBtnCenterXKey = @"dai_btn_center_x";
 static NSString * const kDAIBtnCenterYKey = @"dai_btn_center_y";
@@ -206,26 +205,24 @@ static __weak DAIQuickHubOverlayView *gActiveQuickHub = nil;
         [self.cardView addSubview:tile];
     }
 
-    // Bottom Quick Strip: 自动续火花 + 语音转发 + 防误触 + 全部设置
+    // Bottom Quick Strip: 自动续火花 + 防误触 + 全部设置
     BOOL sparkOn = cfg.autoSparkEnabled;
-    BOOL voiceOn = [DAIVoiceForwarder hasAnyVoiceFeatureEnabled];
     BOOL confirmOn = ([DAIConfirmGuard hasAnyConfirmEnabled] || cfg.liveRealtimeViewerCountEnabled);
-    CGFloat smallGap = 6.0;
-    CGFloat qW = floor((cardW - padX * 2.0 - smallGap * 3.0) / 4.0);
+    CGFloat smallGap = 8.0;
+    CGFloat thirdW = floor((cardW - padX * 2.0 - smallGap * 2.0) / 3.0);
 
     NSArray<NSDictionary *> *stripItems = @[
-        @{@"key": @"spark",   @"title": @"🔥火花", @"on": @(sparkOn),   @"col": [DAITheme coralDanger]},
-        @{@"key": @"voice",   @"title": @"🎙️语音", @"on": @(voiceOn),   @"col": [DAITheme amberLightText]},
-        @{@"key": @"confirm", @"title": @"🛡️防误触", @"on": @(confirmOn), @"col": [DAITheme emeraldAccent]},
-        @{@"key": @"settings",@"title": @"⚙️设置", @"on": @NO,          @"col": [DAITheme amberAccent]}
+        @{@"key": @"spark",   @"title": @"🔥 续火花", @"on": @(sparkOn),   @"col": [DAITheme coralDanger]},
+        @{@"key": @"confirm", @"title": @"🛡️ 防误触", @"on": @(confirmOn), @"col": [DAITheme emeraldAccent]},
+        @{@"key": @"settings",@"title": @"⚙️ 设置",   @"on": @NO,          @"col": [DAITheme amberAccent]}
     ];
     for (NSUInteger i = 0; i < stripItems.count; i++) {
         NSDictionary *si = stripItems[i];
         BOOL isOn = [si[@"on"] boolValue];
-        BOOL isSet = (i == 3);
+        BOOL isSet = (i == 2);
         UIColor *col = si[@"col"];
-        CGFloat x = padX + i * (qW + smallGap);
-        CGFloat w = isSet ? (cardW - padX - x) : qW;
+        CGFloat x = padX + i * (thirdW + smallGap);
+        CGFloat w = isSet ? (cardW - padX - x) : thirdW;
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         b.frame = CGRectMake(x, footerTop, w, footerH);
         b.backgroundColor = isSet ? [DAITheme amberSoftBg] : (isOn ? [col colorWithAlphaComponent:0.16] : [UIColor colorWithRed:0.14 green:0.14 blue:0.17 alpha:1.0]);
@@ -234,7 +231,7 @@ static __weak DAIQuickHubOverlayView *gActiveQuickHub = nil;
         b.layer.borderColor = (isOn || isSet) ? [col colorWithAlphaComponent:0.58].CGColor : [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
         [b setTitle:si[@"title"] forState:UIControlStateNormal];
         [b setTitleColor:(isSet ? [DAITheme amberLightText] : (isOn ? col : [DAITheme primaryText])) forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
         b.titleLabel.adjustsFontSizeToFitWidth = YES;
         b.accessibilityIdentifier = si[@"key"];
         [b addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];

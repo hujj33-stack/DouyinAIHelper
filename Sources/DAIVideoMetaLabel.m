@@ -8,21 +8,17 @@
 #import <os/lock.h>
 #import <string.h>
 
-static const NSInteger kDAIVideoMetaLabelTag = 948921;
-static const char kDAIAssocLiftedLeftContainerKey = 0;
+static const char kDAIAssocTapAttachedKey = 0;
 static BOOL gVideoMetaInstalled = NO;
 static os_unfair_lock gVideoMetaLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSString *> *gVideoMetaHookLogs = nil;
-static NSHashTable<UIViewController *> *gActiveInteractionVCs = nil;
 static NSHashTable<id> *gActiveTimestampElements = nil;
 static __weak id gLastRenderedAwemeModel = nil;
-static const char kDAIAssocTapAttachedKey = 0;
 
 static void DAIVMInitOnce(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gVideoMetaHookLogs = [NSMutableArray array];
-        gActiveInteractionVCs = [NSHashTable weakObjectsHashTable];
         gActiveTimestampElements = [NSHashTable weakObjectsHashTable];
     });
 }
@@ -422,112 +418,7 @@ static void DAIVMShowCopyToast(void) {
 }
 @end
 
-#pragma mark - Left Container Lift + Fixed Bottom Slot Layout (Pixel-Perfect Above Progress Bar!)
-
-static UIView *DAIVMFindBottomLeftContainerInVC(UIViewController *vc, UIView *root) {
-    CGFloat rootW = root.bounds.size.width;
-    CGFloat rootH = root.bounds.size.height;
-
-    // 1. Check known 40.6.0 KVC properties on AWEPlayInteractionViewController
-    for (NSString *k in @[@"leftContainer", @"leftContainerView", @"leftElementContainer", @"bottomLeftContainer"]) {
-        id v = DAIVMKVC(vc, k);
-        if ([v isKindOfClass:[UIView class]]) {
-            UIView *uv = (UIView *)v;
-            if ([uv isDescendantOfView:root] && uv.bounds.size.width > 40.0 && uv.bounds.size.width < rootW * 0.90) {
-                return uv;
-            }
-        }
-    }
-
-    // 2. Scan shallow subviews for AWEPlayInteractionLeftContainer / ElementStackView on the bottom-left
-    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    UIView *bestNamed = nil;
-    NSInteger visited = 0;
-    while (queue.count > 0 && visited < 80) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
-        visited++;
-        if (cur != root && !cur.hidden && cur.alpha > 0.05 && cur.tag != kDAIVideoMetaLabelTag) {
-            const char *cn = object_getClassName(cur);
-            if (cn && (strstr(cn, "AWEElementStackView") != NULL || strstr(cn, "LeftContainer") != NULL ||
-                       strstr(cn, "LeftElement") != NULL || strstr(cn, "BottomLeft") != NULL)) {
-                CGRect r = [cur convertRect:cur.bounds toView:root];
-                if (r.origin.x <= 32.0 && r.size.width >= 60.0 && r.size.width < rootW * 0.90 && CGRectGetMaxY(r) > rootH * 0.55) {
-                    bestNamed = cur;
-                    break;
-                }
-            }
-        }
-        if (cur.subviews.count > 0 && visited < 60) {
-            [queue addObjectsFromArray:cur.subviews];
-        }
-    }
-    if (bestNamed) return bestNamed;
-
-    // 3. Fallback: locate caption view and walk up to its narrow left-column container (never shifts right-side buttons or progress bar!)
-    __block UIView *capView = nil;
-    __block CGFloat bestCapMaxY = 0;
-    void (^findCap)(UIView *, NSInteger) = nil;
-    __block void (^weakFindCap)(UIView *, NSInteger) = nil;
-    findCap = ^(UIView *v, NSInteger depth) {
-        if (!v || v.hidden || v.alpha < 0.05 || v.tag == kDAIVideoMetaLabelTag || depth > 10) return;
-        const char *cn = object_getClassName(v);
-        BOOL isCap = (cn && (strstr(cn, "Description") != NULL || strstr(cn, "YYLabel") != NULL));
-        if (!isCap && [v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length >= 2) isCap = YES;
-        if (isCap) {
-            CGRect r = [v convertRect:v.bounds toView:root];
-            if (r.origin.x >= 4.0 && r.origin.x <= 28.0 &&
-                r.size.width >= 50.0 && r.size.width < rootW * 0.86 &&
-                CGRectGetMaxY(r) >= rootH * 0.50 && CGRectGetMaxY(r) <= rootH - 36.0) {
-                if (CGRectGetMaxY(r) > bestCapMaxY) {
-                    bestCapMaxY = CGRectGetMaxY(r);
-                    capView = v;
-                }
-            }
-        }
-        for (UIView *sub in v.subviews) {
-            if (weakFindCap) weakFindCap(sub, depth + 1);
-        }
-    };
-    weakFindCap = findCap;
-    findCap(root, 0);
-    weakFindCap = nil;
-
-    if (capView) {
-        UIView *container = capView;
-        UIView *cur = capView.superview;
-        NSInteger hops = 0;
-        while (cur && cur != root && hops < 6) {
-            // Keep walking up ONLY while container stays strictly narrower than full screen (so right icons & progress bar are untouched!)
-            if (cur.bounds.size.width < rootW * 0.88 && cur.bounds.size.height < rootH * 0.65) {
-                container = cur;
-            } else {
-                break;
-            }
-            cur = cur.superview;
-            hops++;
-        }
-        return container;
-    }
-    return nil;
-}
-
-static CGFloat DAIVMUntransformedMaxYInRoot(UIView *v, UIView *root) {
-    if (!v || !root) return 0;
-    CGAffineTransform saved = v.transform;
-    CGFloat dy = saved.ty; // vertical translation applied by our lift transform
-    CGRect r = [v convertRect:v.bounds toView:root];
-    return CGRectGetMaxY(r) - dy;
-}
-
-static void DAIVMRestoreLiftedContainerIfNeeded(UIViewController *vc) {
-    if (!vc) return;
-    UIView *lifted = objc_getAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey);
-    if ([lifted isKindOfClass:[UIView class]]) {
-        lifted.transform = CGAffineTransformIdentity;
-        objc_setAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    }
-}
+#pragma mark - 100% Native AWEPlayInteractionTimestampElement Styling (Exact Same Hook as Reference!)
 
 static void DAIVMApplyOurTypographyToLabel(UILabel *lbl) {
     if (!lbl) return;
@@ -549,173 +440,38 @@ static void DAIVMApplyOurTypographyToLabel(UILabel *lbl) {
     }
 }
 
-static UILabel *DAIVMFindTimestampLabelInElement(id elem) {
-    if (!elem) return nil;
-    id tl = DAIVMKVC(elem, @"timestampLabel") ?: DAIVMKVC(elem, @"timeLabel") ?: DAIVMKVC(elem, @"label");
-    if ([tl isKindOfClass:[UILabel class]]) return (UILabel *)tl;
-    UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : (DAIVMKVC(elem, @"view"));
-    if ([v isKindOfClass:[UIView class]]) {
-        for (UIView *sub in v.subviews) {
-            if ([sub isKindOfClass:[UILabel class]]) return (UILabel *)sub;
-            for (UIView *sub2 in sub.subviews) {
-                if ([sub2 isKindOfClass:[UILabel class]]) return (UILabel *)sub2;
-            }
-        }
-    }
-    return nil;
-}
-
-static BOOL DAIVMApplyNativeTimestampElement(id elem) {
-    if (!elem) return NO;
+static void DAIVMPatchTimestampElementLabel(id elem, UILabel *label) {
+    if (!elem || ![label isKindOfClass:[UILabel class]]) return;
     DAIVMInitOnce();
     [gActiveTimestampElements addObject:elem];
-    UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : DAIVMKVC(elem, @"view");
-    UILabel *lbl = DAIVMFindTimestampLabelInElement(elem);
-
-    if (![DAIConfig shared].videoMetaLabelEnabled) {
-        if ([v isKindOfClass:[UIView class]]) v.hidden = YES;
-        return NO;
-    }
+    if (![DAIConfig shared].videoMetaLabelEnabled) return;
 
     id model = DAIVMKVC(elem, @"model") ?: DAIVMKVC(elem, @"data") ?: DAIVMKVC(elem, @"awemeModel");
-    if (!model) {
-        id ctx = DAIVMKVC(elem, @"context") ?: DAIVMKVC(elem, @"pageContext");
-        model = DAIVMKVC(ctx, @"model") ?: DAIVMKVC(ctx, @"awemeModel");
-    }
-    if (!model || [DAIVMKVC(model, @"isLive") boolValue] || DAIVMKVC(model, @"liveRoom") != nil) return NO;
-
+    if (!model) return;
     NSString *formatted = [DAIVideoMetaLabel formattedMetaTextForAwemeModel:model];
-    if (formatted.length == 0) return NO;
+    if (formatted.length == 0) return;
+
     gLastRenderedAwemeModel = model;
-
-    if ([v isKindOfClass:[UIView class]]) {
-        v.hidden = NO;
-        v.alpha = 1.0;
+    DAIVMApplyOurTypographyToLabel(label);
+    if (![label.text isEqualToString:formatted]) {
+        label.text = formatted;
     }
-    if (lbl) {
-        DAIVMApplyOurTypographyToLabel(lbl);
-        lbl.text = formatted;
-        lbl.hidden = NO;
-        lbl.alpha = 1.0;
-        return YES;
-    }
-    return NO;
-}
 
-static BOOL DAIVMViewHasVisibleNativeTimestampElement(UIView *root) {
-    if (!root) return NO;
-    DAIVMInitOnce();
-    for (id elem in gActiveTimestampElements.allObjects) {
-        UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : DAIVMKVC(elem, @"view");
-        if ([v isKindOfClass:[UIView class]] && [v isDescendantOfView:root] && !v.hidden && v.alpha > 0.05 && v.bounds.size.height > 4.0) {
-            UILabel *tl = DAIVMFindTimestampLabelInElement(elem);
-            if (tl && !tl.hidden && tl.text.length >= 10) {
-                return YES;
+    // Re-confirm on next runloop tick in case Douyin's caller does `self.timestampLabel.text = @"· 3天前"` right after getter returns!
+    __weak UILabel *wLbl = label;
+    __weak id wElem = elem;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UILabel *sLbl = wLbl;
+        id sElem = wElem;
+        if (!sLbl || !sElem || ![DAIConfig shared].videoMetaLabelEnabled) return;
+        id curModel = DAIVMKVC(sElem, @"model") ?: DAIVMKVC(sElem, @"data") ?: DAIVMKVC(sElem, @"awemeModel");
+        NSString *curFmt = [DAIVideoMetaLabel formattedMetaTextForAwemeModel:curModel];
+        if (curFmt.length > 0) {
+            DAIVMApplyOurTypographyToLabel(sLbl);
+            if (![sLbl.text isEqualToString:curFmt]) {
+                sLbl.text = curFmt;
             }
         }
-    }
-    return NO;
-}
-
-static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
-    if (!vc || !vc.isViewLoaded || !vc.view) return;
-    UIView *root = vc.view;
-    UILabel *metaLbl = (UILabel *)[root viewWithTag:kDAIVideoMetaLabelTag];
-
-    DAIConfig *cfg = [DAIConfig shared];
-    if (!cfg.videoMetaLabelEnabled) {
-        metaLbl.hidden = YES;
-        DAIVMRestoreLiftedContainerIfNeeded(vc);
-        return;
-    }
-
-    // If Douyin's own native AWEPlayInteractionTimestampElement is visibly rendered in this cell,
-    // let it own the native AWEElementStackView slot cleanly (zero duplicate labels!)
-    if (DAIVMViewHasVisibleNativeTimestampElement(root)) {
-        metaLbl.hidden = YES;
-        DAIVMRestoreLiftedContainerIfNeeded(vc);
-        return;
-    }
-
-    id model = DAIVMKVC(vc, @"model") ?: DAIVMKVC(vc, @"awemeModel");
-    if (!model) {
-        metaLbl.hidden = YES;
-        DAIVMRestoreLiftedContainerIfNeeded(vc);
-        return;
-    }
-
-    // Skip Live Room cards inside feed
-    if ([DAIVMKVC(model, @"isLive") boolValue] || DAIVMKVC(model, @"liveRoom") != nil) {
-        metaLbl.hidden = YES;
-        DAIVMRestoreLiftedContainerIfNeeded(vc);
-        return;
-    }
-
-    NSString *formatted = [DAIVideoMetaLabel formattedMetaTextForAwemeModel:model];
-    if (formatted.length == 0) {
-        metaLbl.hidden = YES;
-        DAIVMRestoreLiftedContainerIfNeeded(vc);
-        return;
-    }
-
-    gLastRenderedAwemeModel = model;
-
-    if (!metaLbl || ![metaLbl isKindOfClass:[UILabel class]]) {
-        metaLbl = [[UILabel alloc] init];
-        metaLbl.tag = kDAIVideoMetaLabelTag;
-        [root addSubview:metaLbl];
-    }
-
-    DAIVMApplyOurTypographyToLabel(metaLbl);
-    metaLbl.text = formatted;
-    metaLbl.hidden = NO;
-
-    CGFloat rootW = root.bounds.size.width;
-    CGFloat rootH = root.bounds.size.height;
-    if (rootW < 100.0 || rootH < 200.0) return;
-
-    CGFloat labelH = 17.0;
-    CGFloat liftPt = 22.0; // Fixed upward shift for @author + caption container
-    CGFloat safeBottom = root.safeAreaInsets.bottom;
-
-    UIView *leftContainer = DAIVMFindBottomLeftContainerInVC(vc, root);
-    CGFloat fixedSlotBottomY = 0;
-    CGFloat leftX = 12.0;
-
-    if (leftContainer) {
-        UIView *prevLifted = objc_getAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey);
-        if (prevLifted && prevLifted != leftContainer) {
-            prevLifted.transform = CGAffineTransformIdentity;
-        }
-        fixedSlotBottomY = DAIVMUntransformedMaxYInRoot(leftContainer, root);
-        CGRect r = [leftContainer convertRect:leftContainer.bounds toView:root];
-        leftX = MAX(10.0, MIN(18.0, r.origin.x > 4.0 ? r.origin.x : 12.0));
-        leftContainer.transform = CGAffineTransformMakeTranslation(0.0, -liftPt);
-        objc_setAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey, leftContainer, OBJC_ASSOCIATION_ASSIGN);
-    }
-
-    CGFloat rightSafe = 96.0;
-    CGFloat labelW = MAX(120.0, rootW - leftX - rightSafe);
-    CGFloat finalY = (fixedSlotBottomY > rootH * 0.50 && fixedSlotBottomY < rootH - 12.0)
-        ? (fixedSlotBottomY - labelH + 2.0)
-        : (rootH - safeBottom - 62.0);
-    finalY = MAX(rootH * 0.45, MIN(rootH - MAX(20.0, safeBottom + 4.0) - labelH, finalY));
-
-    metaLbl.frame = CGRectMake(leftX, finalY, labelW, labelH);
-    [root bringSubviewToFront:metaLbl];
-}
-
-static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
-    if (!vc) return;
-    DAIVMInitOnce();
-    [gActiveInteractionVCs addObject:vc];
-    DAIVMUpdateLabelOnInteractionVC(vc);
-    __weak UIViewController *wVC = vc;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (wVC) DAIVMUpdateLabelOnInteractionVC(wVC);
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (wVC) DAIVMUpdateLabelOnInteractionVC(wVC);
     });
 }
 
@@ -826,135 +582,48 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
     gVideoMetaInstalled = YES;
     DAIVMInitOnce();
 
-    // 1. Primary 100%-Native Hook: AWEPlayInteractionTimestampElement (Douyin's own slot inside AWEElementStackView!)
+    // EXACT 40.6.0 Native Douyin Hooks:
+    // 1. +[AWEPlayInteractionTimestampElement shouldActiveWithData:context:] -> return YES when enabled!
+    // 2. -[AWEPlayInteractionTimestampElement timestampLabel] -> set exact-to-second time + IP with our 12pt font!
     Class tsCls = NSClassFromString(@"AWEPlayInteractionTimestampElement");
     if (tsCls) {
-        // Force shouldAppearWithData: -> YES when enabled so AWEElementStackView natively reserves the bottom slot & pushes @author+caption UP!
-        for (NSString *sn in @[@"shouldAppearWithData:", @"shouldAppearWithModel:"]) {
-            SEL s = NSSelectorFromString(sn);
-            Method cm = class_getClassMethod(tsCls, s);
-            if (cm && method_getNumberOfArguments(cm) == 3) {
-                __block IMP origC = method_getImplementation(cm);
-                IMP replC = imp_implementationWithBlock(^BOOL(id selfCls, id dataArg) {
-                    if ([DAIConfig shared].videoMetaLabelEnabled && dataArg != nil) return YES;
-                    return origC ? ((BOOL (*)(id, SEL, id))origC)(selfCls, s, dataArg) : NO;
-                });
-                IMP actual = DAISafeSwizzle(tsCls, s, YES, 'B', "@", replC);
-                if (actual) { origC = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", [NSString stringWithFormat:@"+%@", sn], YES, @"(原生槽位常显)"); }
-                else { imp_removeBlock(replC); }
-            }
-            Method im = class_getInstanceMethod(tsCls, s);
-            if (im && method_getNumberOfArguments(im) == 3) {
-                __block IMP origI = method_getImplementation(im);
-                IMP replI = imp_implementationWithBlock(^BOOL(id selfObj, id dataArg) {
-                    if ([DAIConfig shared].videoMetaLabelEnabled && dataArg != nil) return YES;
-                    return origI ? ((BOOL (*)(id, SEL, id))origI)(selfObj, s, dataArg) : NO;
-                });
-                IMP actual = DAISafeSwizzle(tsCls, s, NO, 'B', "@", replI);
-                if (actual) { origI = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", sn, YES, @"(原生槽位常显)"); }
-                else { imp_removeBlock(replI); }
-            }
-        }
-        for (NSString *sn in @[@"setData:", @"updateWithData:", @"setModel:", @"updateWithModel:"]) {
-            SEL s = NSSelectorFromString(sn);
-            Method m = class_getInstanceMethod(tsCls, s);
-            if (!m || method_getNumberOfArguments(m) != 3) continue;
-            __block IMP orig = method_getImplementation(m);
-            IMP repl = imp_implementationWithBlock(^(id selfObj, id arg) {
-                if (orig) ((void (*)(id, SEL, id))orig)(selfObj, s, arg);
-                DAIVMApplyNativeTimestampElement(selfObj);
-                __weak id wObj = selfObj;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (wObj) DAIVMApplyNativeTimestampElement(wObj);
-                });
-            });
-            IMP actual = DAISafeSwizzle(tsCls, s, NO, 'v', "@", repl);
-            if (actual) { orig = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", sn, YES, @"(精确到秒+属地注入)"); }
-            else { imp_removeBlock(repl); }
-        }
-        for (NSString *sn in @[@"viewDidLoad", @"updateUI", @"updateTimestampLabel"]) {
-            SEL s = NSSelectorFromString(sn);
-            Method m = class_getInstanceMethod(tsCls, s);
-            if (!m || method_getNumberOfArguments(m) != 2) continue;
-            __block IMP orig = method_getImplementation(m);
-            IMP repl = imp_implementationWithBlock(^(id selfObj) {
-                if (orig) ((void (*)(id, SEL))orig)(selfObj, s);
-                DAIVMApplyNativeTimestampElement(selfObj);
-            });
-            IMP actual = DAISafeSwizzle(tsCls, s, NO, 'v', "", repl);
-            if (actual) { orig = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", sn, YES, @"(原生字体刷新)"); }
-            else { imp_removeBlock(repl); }
-        }
-    }
-
-    // 2. Fallback Hook on AWEPlayInteractionViewController (only renders if native TimestampElement isn't mounted in that cell!)
-    NSArray<NSString *> *targetVCNames = @[
-        @"AWEPlayInteractionViewController",
-        @"AWEAwemePlayInteractionViewController",
-        @"AWEFeedCellViewController"
-    ];
-    for (NSString *cn in targetVCNames) {
-        Class cls = NSClassFromString(cn);
-        if (!cls) continue;
-
-        for (NSString *sn in @[@"setModel:", @"configWithModel:", @"updateByModel:"]) {
-            SEL s = NSSelectorFromString(sn);
-            Method m = class_getInstanceMethod(cls, s);
-            if (!m || method_getNumberOfArguments(m) != 3) continue;
-            __block IMP orig = method_getImplementation(m);
-            IMP repl = imp_implementationWithBlock(^(UIViewController *selfObj, id modelArg) {
-                if (orig) ((void (*)(id, SEL, id))orig)(selfObj, s, modelArg);
-                DAIVMScheduleUpdateForVC(selfObj);
-            });
-            IMP actual = DAISafeSwizzle(cls, s, NO, 'v', "@", repl);
-            if (actual) { orig = actual; DAIVMLogHook(cn, sn, YES, @"(随视频切换刷新)"); }
-            else { imp_removeBlock(repl); }
-        }
-
-        SEL sAppear = @selector(viewDidAppear:);
-        Method mAppear = class_getInstanceMethod(cls, sAppear);
-        if (mAppear && method_getNumberOfArguments(mAppear) == 3) {
-            __block IMP origA = method_getImplementation(mAppear);
-            IMP replA = imp_implementationWithBlock(^(UIViewController *selfObj, BOOL anim) {
-                if (origA) ((void (*)(id, SEL, BOOL))origA)(selfObj, sAppear, anim);
-                DAIVMScheduleUpdateForVC(selfObj);
-            });
-            IMP actual = DAISafeSwizzle(cls, sAppear, NO, 'v', "B", replA);
-            if (actual) { origA = actual; DAIVMLogHook(cn, @"viewDidAppear:", YES, @"(播放页显现兜底)"); }
-            else { imp_removeBlock(replA); }
-        }
-
-        for (NSString *sn in @[@"updateAllSubViews", @"viewDidLayoutSubviews"]) {
-            SEL s = NSSelectorFromString(sn);
-            Method m = class_getInstanceMethod(cls, s);
-            if (!m || method_getNumberOfArguments(m) != 2) continue;
-            __block IMP orig = method_getImplementation(m);
-            IMP repl = imp_implementationWithBlock(^(UIViewController *selfObj) {
-                if (orig) ((void (*)(id, SEL))orig)(selfObj, s);
+        SEL sActive = NSSelectorFromString(@"shouldActiveWithData:context:");
+        Method mActive = class_getClassMethod(tsCls, sActive);
+        if (mActive) {
+            __block IMP origActive = method_getImplementation(mActive);
+            IMP replActive = imp_implementationWithBlock(^BOOL(id selfCls, id dataArg, id ctxArg) {
                 if ([DAIConfig shared].videoMetaLabelEnabled) {
-                    DAIVMUpdateLabelOnInteractionVC(selfObj);
+                    return YES;
                 }
+                return origActive ? ((BOOL (*)(id, SEL, id, id))origActive)(selfCls, sActive, dataArg, ctxArg) : NO;
             });
-            IMP actual = DAISafeSwizzle(cls, s, NO, 'v', "", repl);
-            if (actual) { orig = actual; DAIVMLogHook(cn, sn, YES, @"(贴合文案底边防重叠)"); }
-            else { imp_removeBlock(repl); }
+            IMP actual = DAISafeSwizzle(tsCls, sActive, YES, 'B', "@@", replActive);
+            if (actual) {
+                origActive = actual;
+                DAIVMLogHook(@"AWEPlayInteractionTimestampElement", @"+shouldActiveWithData:context:", YES, @"(原生槽位自动上移文案)");
+            } else {
+                imp_removeBlock(replActive);
+            }
         }
 
-        SEL sReset = NSSelectorFromString(@"reset");
-        Method mReset = class_getInstanceMethod(cls, sReset);
-        if (mReset && method_getNumberOfArguments(mReset) == 2) {
-            __block IMP origR = method_getImplementation(mReset);
-            IMP replR = imp_implementationWithBlock(^(UIViewController *selfObj) {
-                if (origR) ((void (*)(id, SEL))origR)(selfObj, sReset);
-                if (selfObj.isViewLoaded) {
-                    UIView *lbl = [selfObj.view viewWithTag:kDAIVideoMetaLabelTag];
-                    lbl.hidden = YES;
+        SEL sLbl = NSSelectorFromString(@"timestampLabel");
+        Method mLbl = class_getInstanceMethod(tsCls, sLbl);
+        if (mLbl) {
+            __block IMP origLbl = method_getImplementation(mLbl);
+            IMP replLbl = imp_implementationWithBlock(^id(id selfObj) {
+                id lbl = origLbl ? ((id (*)(id, SEL))origLbl)(selfObj, sLbl) : nil;
+                if ([lbl isKindOfClass:[UILabel class]]) {
+                    DAIVMPatchTimestampElementLabel(selfObj, (UILabel *)lbl);
                 }
-                DAIVMRestoreLiftedContainerIfNeeded(selfObj);
+                return lbl;
             });
-            IMP actual = DAISafeSwizzle(cls, sReset, NO, 'v', "", replR);
-            if (actual) { origR = actual; DAIVMLogHook(cn, @"reset", YES, @"(复用清理)"); }
-            else { imp_removeBlock(replR); }
+            IMP actual = DAISafeSwizzle(tsCls, sLbl, NO, '@', "", replLbl);
+            if (actual) {
+                origLbl = actual;
+                DAIVMLogHook(@"AWEPlayInteractionTimestampElement", @"-timestampLabel", YES, @"(精确到秒+属地+12pt浅灰字)");
+            } else {
+                imp_removeBlock(replLbl);
+            }
         }
     }
 }
@@ -962,11 +631,18 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
 + (void)refreshAllVisibleLabels {
     dispatch_async(dispatch_get_main_queue(), ^{
         DAIVMInitOnce();
+        BOOL on = [DAIConfig shared].videoMetaLabelEnabled;
         for (id elem in gActiveTimestampElements.allObjects) {
-            DAIVMApplyNativeTimestampElement(elem);
-        }
-        for (UIViewController *vc in gActiveInteractionVCs.allObjects) {
-            DAIVMUpdateLabelOnInteractionVC(vc);
+            UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : DAIVMKVC(elem, @"view");
+            if (!on) {
+                if ([v isKindOfClass:[UIView class]]) v.hidden = YES;
+            } else {
+                if ([v isKindOfClass:[UIView class]]) v.hidden = NO;
+                SEL sLbl = NSSelectorFromString(@"timestampLabel");
+                if ([elem respondsToSelector:sLbl]) {
+                    @try { (void)((id (*)(id, SEL))objc_msgSend)(elem, sLbl); } @catch (NSException *e) {}
+                }
+            }
         }
     });
 }
