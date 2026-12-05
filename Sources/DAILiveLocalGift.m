@@ -28,6 +28,9 @@ static NSString *gLastDispatchedGiftSummary = nil;
 static NSString *gAnimRouterMethodsSummary = nil;
 static const char kDAIAssocIsOurFakeMsgKey = 0;
 static __thread BOOL gDAILGInGradeIconHook = NO;
+static NSString *gCachedMyUID = nil;
+static NSString *gCachedMySecUID = nil;
+static NSTimeInterval gCachedMyUIDTime = 0;
 
 static NSMutableDictionary<NSString *, id> *gGiftStructByID = nil;
 static NSMutableArray<NSDictionary *> *gCapturedRareGiftMeta = nil;
@@ -298,6 +301,77 @@ static id DAILGBuildOfficialWealthBadgeImage(NSInteger lv) {
         }
     }
     return img;
+}
+
+static NSString *DAILGCachedMyUID(void) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (gCachedMyUID.length > 0 && (now - gCachedMyUIDTime) < 10.0) return gCachedMyUID;
+    id me = DAILGRealLoginUser();
+    NSString *uid = DAILGStr(DAILGKVC(me, @"userID"));
+    NSString *sec = DAILGStr(DAILGKVC(me, @"secUserID"));
+    if (uid.length > 0) {
+        gCachedMyUID = uid;
+        if (sec.length > 0) gCachedMySecUID = sec;
+        gCachedMyUIDTime = now;
+    }
+    return gCachedMyUID ?: @"";
+}
+
+static BOOL DAILGIsSelfLiveUser(id userObj) {
+    if (!userObj) return NO;
+    NSString *myUid = DAILGCachedMyUID();
+    if (myUid.length > 0) {
+        for (NSString *k in @[@"id_p", @"idStr", @"userID", @"uid", @"userId"]) {
+            NSString *v = DAILGStr(DAILGKVC(userObj, k));
+            if (v.length > 0 && ![v isEqualToString:@"0"] && [v isEqualToString:myUid]) return YES;
+        }
+    }
+    if (gCachedMySecUID.length > 0) {
+        for (NSString *sk in @[@"secUid", @"secUserID", @"sec_uid"]) {
+            NSString *uSec = DAILGStr(DAILGKVC(userObj, sk));
+            if (uSec.length > 0 && [uSec isEqualToString:gCachedMySecUID]) return YES;
+        }
+    }
+    return NO;
+}
+
+static id DAILGBuildCleanCustomPayGradeFromBase(id _Nullable basePG) {
+    NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
+    id pg = nil;
+    if (basePG && [basePG respondsToSelector:@selector(copyWithZone:)]) {
+        @try { pg = [basePG copy]; } @catch (NSException *e) { pg = nil; }
+    }
+    if (!pg) {
+        Class pgCls = NSClassFromString(@"HTSLiveUser_PayGrade") ?: NSClassFromString(@"HTSLivePayGrade");
+        if (pgCls) {
+            @try { pg = [[pgCls alloc] init]; } @catch (NSException *e) {}
+        }
+    }
+    if (pg) {
+        id fallbackBadge = DAILGBuildOfficialWealthBadgeImage(lv);
+        for (NSString *ik in @[@"newImIconWithLevel", @"imIconWithLevel", @"newLiveIcon", @"liveIcon", @"icon"]) {
+            id imgObj = DAILGKVC(pg, ik);
+            if (imgObj && [imgObj respondsToSelector:@selector(copyWithZone:)]) {
+                @try {
+                    id imgCopy = [imgObj copy];
+                    DAILGPatchLiveImageForLevel(imgCopy, lv);
+                    DAILGSafeSet(pg, ik, imgCopy);
+                } @catch (NSException *e) {}
+            } else if (fallbackBadge && ([ik isEqualToString:@"newImIconWithLevel"] || [ik isEqualToString:@"newLiveIcon"])) {
+                DAILGSafeSet(pg, ik, [fallbackBadge copy]);
+            }
+        }
+        long long scoreVal = MAX(100000LL, (long long)lv * 100000LL);
+        DAILGSafeSet(pg, @"level", @(lv));
+        DAILGSafeSet(pg, @"gradeLevel", @(lv));
+        DAILGSafeSet(pg, @"score", @(scoreVal));
+        DAILGSafeSet(pg, @"totalDiamondCount", @(scoreVal));
+        DAILGSafeSet(pg, @"thisGradeMinDiamond", @(MAX(0LL, (long long)(lv - 1) * 100000LL)));
+        DAILGSafeSet(pg, @"thisGradeMaxDiamond", @((long long)(lv + 1) * 100000LL));
+        DAILGSafeSet(pg, @"nextDiamond", @((long long)(lv + 1) * 100000LL));
+        DAILGSafeSet(pg, @"gradeDescribe", [NSString stringWithFormat:@"%ld级", (long)lv]);
+    }
+    return pg;
 }
 
 static id DAILGBuildFakeHTSLiveUserAvoidingSelfDedupe(BOOL avoidSelfDedupe) {
@@ -960,7 +1034,63 @@ static void DAILGInstallVerifiedHooks(void) {
         }
     }
 
-    // 7. Verified Gift-Panel Diamond-Bar Native Wealth Level (HTSLivePayGradeResponse_Data + IESLiveAioLinkPayGradeInfo — ZERO chat touch!)
+    // 7. Verified Gift-Panel Diamond-Bar Native Wealth Level (HTSLiveUser.payGrade + HTSLivePayGradeResponse_Data + IESLiveAioLinkPayGradeInfo)
+    // Strictly ZERO badgeImageList / publicAreaBadgeInfo / NSJSONSerialization / screenChatType hooks -> 100% clean comments!
+    Class liveUserCls = NSClassFromString(@"HTSLiveUser");
+    if (liveUserCls) {
+        id dummyUser = nil;
+        @try { dummyUser = [[liveUserCls alloc] init]; } @catch (NSException *e) {}
+        if (dummyUser) {
+            for (NSString *k in @[@"id_p", @"idStr", @"secUid", @"payGrade", @"hasPayGrade", @"level"]) {
+                @try { (void)[dummyUser valueForKey:k]; } @catch (NSException *e) {}
+            }
+        }
+        SEL sHasPG = NSSelectorFromString(@"hasPayGrade");
+        Method mHasPG = class_getInstanceMethod(liveUserCls, sHasPG);
+        if (mHasPG) {
+            __block IMP origHasPG = method_getImplementation(mHasPG);
+            IMP replHasPG = imp_implementationWithBlock(^BOOL(id selfObj) {
+                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInGradeIconHook && DAILGIsSelfLiveUser(selfObj)) return YES;
+                return origHasPG ? ((BOOL (*)(id, SEL))origHasPG)(selfObj, sHasPG) : NO;
+            });
+            IMP actual = DAISafeSwizzle(liveUserCls, sHasPG, NO, 'B', "", replHasPG);
+            if (actual) { origHasPG = actual; DAILGLogHook(@"HTSLiveUser", @"hasPayGrade", YES, DAILGMethodDesc(liveUserCls, sHasPG)); }
+            else { imp_removeBlock(replHasPG); }
+        }
+        SEL sPG = NSSelectorFromString(@"payGrade");
+        Method mPG = class_getInstanceMethod(liveUserCls, sPG);
+        if (mPG) {
+            __block IMP origPG = method_getImplementation(mPG);
+            IMP replPG = imp_implementationWithBlock(^id(id selfObj) {
+                id raw = origPG ? ((id (*)(id, SEL))origPG)(selfObj, sPG) : nil;
+                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInGradeIconHook && DAILGIsSelfLiveUser(selfObj)) {
+                    gDAILGInGradeIconHook = YES;
+                    id patched = DAILGBuildCleanCustomPayGradeFromBase(raw);
+                    gDAILGInGradeIconHook = NO;
+                    if (patched) return patched;
+                }
+                return raw;
+            });
+            IMP actual = DAISafeSwizzle(liveUserCls, sPG, NO, '@', "", replPG);
+            if (actual) { origPG = actual; DAILGLogHook(@"HTSLiveUser", @"payGrade", YES, DAILGMethodDesc(liveUserCls, sPG)); }
+            else { imp_removeBlock(replPG); }
+        }
+        SEL sLv = NSSelectorFromString(@"level");
+        Method mLv = class_getInstanceMethod(liveUserCls, sLv);
+        if (mLv) {
+            __block IMP origLv = method_getImplementation(mLv);
+            IMP replLv = imp_implementationWithBlock(^int(id selfObj) {
+                if ([DAILiveLocalGift isCurrentlyActive] && DAILGIsSelfLiveUser(selfObj)) {
+                    return (int)[DAIConfig shared].liveLocalWealthLevel;
+                }
+                return origLv ? ((int (*)(id, SEL))origLv)(selfObj, sLv) : 0;
+            });
+            IMP actual = DAISafeSwizzle(liveUserCls, sLv, NO, 'q', "", replLv);
+            if (actual) { origLv = actual; DAILGLogHook(@"HTSLiveUser", @"level", YES, DAILGMethodDesc(liveUserCls, sLv)); }
+            else { imp_removeBlock(replLv); }
+        }
+    }
+
     Class pgRespCls = NSClassFromString(@"HTSLivePayGradeResponse_Data");
     if (pgRespCls) {
         id dummyResp = nil;
