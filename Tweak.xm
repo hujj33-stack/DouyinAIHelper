@@ -12,6 +12,7 @@
 #import "DAILiveLocalGift.h"
 #import "DAIConfirmGuard.h"
 #import "DAIAutoSpark.h"
+#import "DAIVoiceForwarder.h"
 
 %ctor {
     @autoreleasepool {
@@ -24,6 +25,7 @@
             [DAILongPressInjector install];
             [DAILiveLocalGift installIfEnabled];
             [DAIConfirmGuard installIfNeeded];
+            [DAIVoiceForwarder installIfNeeded];
         });
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
