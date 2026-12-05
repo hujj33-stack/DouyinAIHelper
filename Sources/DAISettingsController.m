@@ -15,6 +15,7 @@
 #import "DAIWorkInspector.h"
 #import "DAILiveLocalGift.h"
 #import "DAIConfirmGuard.h"
+#import "DAIAutoSpark.h"
 
 static UIColor *DAIAccentTeal(void) {
     return [DAITheme amberAccent];
@@ -1444,6 +1445,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             @"header": @"三、播放增强 · 防误触与直播人数 · 消息防撤回",
             @"body": @"• 播放增强：支持自动连播、默认倍速（1.25x~2.0x）、首页沉浸全屏（透明底栏）、防双指误触清屏、过滤广告/直播间/低赞视频（附挂载自检）。\n"
                      @"• 防误触与直播人数：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认，独立开关按需开启；「直播显示实时人数」可直接将直播间右上角原生人数改为精确实时在线人数。\n"
+                     @"• 自动续火花：自动读取登录 ID 并扫描互关好友，手动勾选发送对象（含底部一键测试发送）；一天最多发一次，仅在用户设定的允许时段内自动发送；上号检测与发送结果通过防重叠顶部队列陆续提示。\n"
                      @"• 消息防撤回：关闭时零挂载；开启后透传全部正常私信，对方撤回时保留原内容、在气泡旁显示琥珀色「已防撤回」标签并归档最近 100 条记录。"
         },
         @{
@@ -1497,7 +1499,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.releases = @[
         @{
             @"version": @"v1.0.4",
-            @"body": @"• 新增「防误触与直播人数」模块：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认（带防误拦保护，不拦顶部关注标签与主页统计数）\n"
+            @"body": @"• 全新上线「自动续火花」：自动获取当前登录 ID，扫描并由用户勾选互关好友（勾选页底部支持一键测试发送）；一天仅发一次，支持自定义允许自动发送的时间段（时段外不发送）；每次上号顶部检测提示框与逐条发送成功提示采用防重叠队列陆续显示\n"
+                     @"• 新增「防误触与直播人数」模块：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认（带防误拦保护，不拦顶部关注标签与主页统计数）\n"
                      @"• 新增「直播显示实时人数」：开启后直接修改直播间右上角原生人数显示为精确实时在线人数，不再折叠为模糊万字\n"
                      @"• 移除三指双击呼出插件手势，保留抖音设置入口、长按视频快捷卡片与小熊悬浮球入口\n"
                      @"• 「伪装主页」体验优化：全面更名为「伪装主页」，封面快捷按钮焕新为清爽「✦ 伪装」样式，并同步更新全部提示文案、使用说明与更新日志"
@@ -1624,7 +1627,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.imageView.image = DAISymbolImage(@"doc.text.fill", DAIAccentTeal());
         } else if (indexPath.row == 1) {
             cell.textLabel.text = @"使用说明";
-            cell.detailTextLabel.text = @"长按视频菜单、十大核心功能与常见问题教程";
+            cell.detailTextLabel.text = @"长按视频菜单、全部核心功能与常见问题教程";
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"book.fill", [UIColor systemIndigoColor]);
         } else {
@@ -1761,6 +1764,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         vc = [[DAIMusicConfigViewController alloc] init];
     } else if ([moduleKey isEqualToString:@"confirm"]) {
         vc = [DAIConfirmGuard createSettingsViewController];
+    } else if ([moduleKey isEqualToString:@"spark"]) {
+        vc = [DAIAutoSpark createSettingsViewController];
     }
     if (!vc) {
         [self presentFromTopViewController];
@@ -1852,7 +1857,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    return section == 1 ? 10 : 5;
+    return section == 1 ? 11 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1934,12 +1939,17 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.detailTextLabel.text = [DAILiveLocalGift summaryTextForCurrentConfig];
             cell.detailTextLabel.textColor = active ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"gift.fill", [DAITheme amberAccent]);
-        } else {
+        } else if (indexPath.row == 9) {
             cell.textLabel.text = @"防误触与直播人数";
             BOOL active = ([DAIConfirmGuard hasAnyConfirmEnabled] || cfg.liveRealtimeViewerCountEnabled);
             cell.detailTextLabel.text = [DAIConfirmGuard summaryTextForCurrentConfig];
             cell.detailTextLabel.textColor = active ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"hand.raised.circle.fill", [DAITheme emeraldAccent]);
+        } else {
+            cell.textLabel.text = @"自动续火花";
+            cell.detailTextLabel.text = [DAIAutoSpark summaryTextForCurrentConfig];
+            cell.detailTextLabel.textColor = cfg.autoSparkEnabled ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
+            cell.imageView.image = DAISymbolImage(@"flame.fill", [DAITheme coralDanger]);
         }
         return cell;
     }
@@ -2013,8 +2023,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             [self.navigationController pushViewController:[[DAIJokerSettingsViewController alloc] init] animated:YES];
         } else if (indexPath.row == 8) {
             [self.navigationController pushViewController:[DAILiveLocalGift createSettingsViewController] animated:YES];
-        } else {
+        } else if (indexPath.row == 9) {
             [self.navigationController pushViewController:[DAIConfirmGuard createSettingsViewController] animated:YES];
+        } else {
+            [self.navigationController pushViewController:[DAIAutoSpark createSettingsViewController] animated:YES];
         }
         return;
     }

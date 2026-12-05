@@ -24,6 +24,13 @@ static NSString * const kDAIConfirmFollowKey         = @"dai_v104_confirm_follow
 static NSString * const kDAIConfirmLikeKey           = @"dai_v104_confirm_like";
 static NSString * const kDAIConfirmCollectKey        = @"dai_v104_confirm_collect";
 static NSString * const kDAILiveRealtimeCountKey     = @"dai_v104_live_realtime_count";
+static NSString * const kDAIAutoSparkEnabledKey      = @"dai_v104_auto_spark_enabled";
+static NSString * const kDAIAutoSparkMsgTextKey      = @"dai_v104_auto_spark_msg_text";
+static NSString * const kDAIAutoSparkTimeWinOnKey    = @"dai_v104_auto_spark_time_win_on";
+static NSString * const kDAIAutoSparkStartMinKey     = @"dai_v104_auto_spark_start_min";
+static NSString * const kDAIAutoSparkEndMinKey       = @"dai_v104_auto_spark_end_min";
+static NSString * const kDAIAutoSparkShowToastKey    = @"dai_v104_auto_spark_show_toast";
+static NSString * const kDAIAutoSparkShowAllDoneKey  = @"dai_v104_auto_spark_show_all_done";
 static NSString * const kDAILiveGiftDisclaimerKey    = @"dai_v103_live_gift_disclaimer";
 
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
@@ -345,6 +352,65 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setLiveRealtimeViewerCountEnabled:(BOOL)v {
     [[self defaults] setBool:v forKey:kDAILiveRealtimeCountKey];
+}
+
+#pragma mark - v1.0.4 Auto Spark (自动续火花)
+
+- (BOOL)autoSparkEnabled {
+    return [[self defaults] boolForKey:kDAIAutoSparkEnabledKey];
+}
+- (void)setAutoSparkEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIAutoSparkEnabledKey];
+}
+
+- (NSString *)autoSparkMessageText {
+    NSString *v = [[self defaults] stringForKey:kDAIAutoSparkMsgTextKey];
+    return v.length > 0 ? v : @"🔥";
+}
+- (void)setAutoSparkMessageText:(NSString *)v {
+    NSString *t = DAITrim(v);
+    [[self defaults] setObject:(t.length > 0 ? t : @"🔥") forKey:kDAIAutoSparkMsgTextKey];
+}
+
+- (BOOL)autoSparkTimeWindowEnabled {
+    return [[self defaults] boolForKey:kDAIAutoSparkTimeWinOnKey];
+}
+- (void)setAutoSparkTimeWindowEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIAutoSparkTimeWinOnKey];
+}
+
+- (NSInteger)autoSparkStartMinute {
+    if ([[self defaults] objectForKey:kDAIAutoSparkStartMinKey] == nil) return 8 * 60;
+    NSInteger m = [[self defaults] integerForKey:kDAIAutoSparkStartMinKey];
+    return MAX(0, MIN(1439, m));
+}
+- (void)setAutoSparkStartMinute:(NSInteger)v {
+    [[self defaults] setInteger:MAX(0, MIN(1439, v)) forKey:kDAIAutoSparkStartMinKey];
+}
+
+- (NSInteger)autoSparkEndMinute {
+    if ([[self defaults] objectForKey:kDAIAutoSparkEndMinKey] == nil) return 23 * 60;
+    NSInteger m = [[self defaults] integerForKey:kDAIAutoSparkEndMinKey];
+    return MAX(0, MIN(1439, m));
+}
+- (void)setAutoSparkEndMinute:(NSInteger)v {
+    [[self defaults] setInteger:MAX(0, MIN(1439, v)) forKey:kDAIAutoSparkEndMinKey];
+}
+
+- (BOOL)autoSparkShowToast {
+    if ([[self defaults] objectForKey:kDAIAutoSparkShowToastKey] == nil) return YES;
+    return [[self defaults] boolForKey:kDAIAutoSparkShowToastKey];
+}
+- (void)setAutoSparkShowToast:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIAutoSparkShowToastKey];
+}
+
+- (BOOL)autoSparkShowAllDoneToast {
+    if ([[self defaults] objectForKey:kDAIAutoSparkShowAllDoneKey] == nil) return YES;
+    return [[self defaults] boolForKey:kDAIAutoSparkShowAllDoneKey];
+}
+- (void)setAutoSparkShowAllDoneToast:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIAutoSparkShowAllDoneKey];
 }
 
 - (BOOL)hasAcceptedLiveGiftDisclaimer {

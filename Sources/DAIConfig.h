@@ -108,6 +108,15 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL confirmCollectEnabled;
 @property (nonatomic, assign) BOOL liveRealtimeViewerCountEnabled;
 
+// v1.0.4 Auto Spark (自动续火花)
+@property (nonatomic, assign) BOOL autoSparkEnabled;
+@property (nonatomic, copy) NSString *autoSparkMessageText;
+@property (nonatomic, assign) BOOL autoSparkTimeWindowEnabled;
+@property (nonatomic, assign) NSInteger autoSparkStartMinute; // 0..1439 (default 08:00 = 480)
+@property (nonatomic, assign) NSInteger autoSparkEndMinute;   // 0..1439 (default 23:00 = 1380)
+@property (nonatomic, assign) BOOL autoSparkShowToast;
+@property (nonatomic, assign) BOOL autoSparkShowAllDoneToast;
+
 // v4.4 Verified Playback & Feed Enhancements (40.6.0 exact selectors)
 @property (nonatomic, assign) BOOL playbackAutoPlayNext;
 @property (nonatomic, assign) double playbackDefaultRate; // 1.0 / 1.25 / 1.5 / 2.0
