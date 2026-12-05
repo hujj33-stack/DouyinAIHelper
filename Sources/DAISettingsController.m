@@ -14,6 +14,7 @@
 #import "DAIMediaSaver.h"
 #import "DAIWorkInspector.h"
 #import "DAILiveLocalGift.h"
+#import "DAIConfirmGuard.h"
 
 static UIColor *DAIAccentTeal(void) {
     return [DAITheme amberAccent];
@@ -1049,11 +1050,11 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @implementation DAIJokerSettingsViewController
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = @"小丑模式"; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"伪装主页"; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"开关与恢复策略" : @"触发变身与一键还原";
+    return section == 0 ? @"开关与恢复策略" : @"触发伪装与一键还原";
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"纯本机 UI 娱乐渲染模拟，绝不修改服务器真实资料，不影响真实点赞、关注、评论与私信。默认关闭下拉恢复以防刷作品时误退出，可按需开启或在此页一键还原。";
@@ -1068,9 +1069,9 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         UISwitch *sw = [[UISwitch alloc] init];
         sw.onTintColor = DAIAccentTeal();
         if (indexPath.row == 0) {
-            c.textLabel.text = @"启用「变身小丑」与他人主页快捷按钮";
+            c.textLabel.text = @"启用「伪装主页」与他人主页快捷按钮";
             c.detailTextLabel.text = cfg.hasAcceptedJokerDisclaimer
-                ? @"已通过免责确认 · 浏览他人主页封面右上角出现 🤡 变身按钮"
+                ? @"已通过免责确认 · 浏览他人主页封面右上角出现「✦ 伪装」按钮"
                 : @"首次开启需先阅读 10 秒并手动输入免责确认语句（不影响其他功能）";
             sw.on = cfg.jokerEnabled && cfg.hasAcceptedJokerDisclaimer;
             [sw addTarget:self action:@selector(toggleJoker:) forControlEvents:UIControlEventValueChanged];
@@ -1100,7 +1101,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         return c;
     }
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    c.textLabel.text = @"立即退出变身 · 恢复本人原主页";
+    c.textLabel.text = @"立即退出伪装 · 恢复本人原主页";
     c.textLabel.textColor = [UIColor systemRedColor];
     return c;
 }
@@ -1431,7 +1432,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
                      @"   • AI 分析（生成视频学习笔记，关悬浮球也能用）\n"
                      @"   • 打开助手（直达设置面板）\n"
                      @"2. 【抖音设置】：我 → 右上角菜单 → 设置 → 虎渐渐抖音助手。\n"
-                     @"3. 【三指双击】：任意页面三指双击快速呼出面板。"
+                     @"3. 【快捷悬浮球】：打开主面板顶部「显示快捷悬浮球」后，轻点小熊悬浮球弹出功能中心，长按直达设置。"
         },
         @{
             @"header": @"二、作品数据 · 解析接口 · 无水印保存",
@@ -1440,8 +1441,9 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
                      @"• 无水印保存：自动识别视频或图集，显示实时下载进度并直接存入系统相册。"
         },
         @{
-            @"header": @"三、播放增强 · 消息防撤回",
+            @"header": @"三、播放增强 · 防误触与直播人数 · 消息防撤回",
             @"body": @"• 播放增强：支持自动连播、默认倍速（1.25x~2.0x）、首页沉浸全屏（透明底栏）、防双指误触清屏、过滤广告/直播间/低赞视频（附挂载自检）。\n"
+                     @"• 防误触与直播人数：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认，独立开关按需开启；「直播显示实时人数」可直接将直播间右上角原生人数改为精确实时在线人数。\n"
                      @"• 消息防撤回：关闭时零挂载；开启后透传全部正常私信，对方撤回时保留原内容、在气泡旁显示琥珀色「已防撤回」标签并归档最近 100 条记录。"
         },
         @{
@@ -1450,11 +1452,11 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
                      @"2. DeepSeek 官方 Key 国内免 VPN 直连；Gemini / GPT 官方接口需非港澳 VPN，或填写第三方中转 URL + Key。"
         },
         @{
-            @"header": @"五、关注清理 · 一键识曲 · 小丑模式 · 本地刷礼",
+            @"header": @"五、关注清理 · 一键识曲 · 伪装主页 · 本地刷礼",
             @"body": @"• 关注清理：排除互关与密友，筛选注销/停更账号（90/180/365 天）并按随机安全间隔批量取关。\n"
                      @"• 一键识曲：自动读取抖音原声或本地提取声纹直连 Shazam，支持跳转网易云 / QQ / Apple Music。\n"
-                     @"• 小丑模式：完成 10 秒阅读并手动输入免责确认语句后解锁。浏览他人主页点击封面右上角「🤡 变身」，仅在本机「我」主页模拟对方资料与作品，不影响他人主页与真实账号；恢复原主页后总开关保持开启。\n"
-                     @"• 本地刷礼：开启后在直播间原生礼物面板点任意礼物即可在本机播放官方全屏特效与连击条，支持自定义虚拟钻石余额、礼物栏财富等级（Lv.1~75）、在线观众榜榜一同步与稀有礼物捕获库，底层硬锁零扣真钻且不干扰公屏聊天；需真实送礼时关闭总开关即可。"
+                     @"• 伪装主页：完成 10 秒阅读并手动输入免责确认语句后解锁。浏览他人主页点击封面右上角「✦ 伪装」，仅在本机「我」主页模拟对方资料与作品，不影响他人主页与真实账号；恢复原主页后总开关保持开启。\n"
+                     @"• 本地刷礼：开启后在直播间原生礼物面板点任意礼物即可在本机播放官方全屏特效与连击条，支持自定义虚拟钻石余额、礼物栏财富等级独立开关（Lv.1~75）、在线观众榜榜一同步与稀有礼物捕获库，底层硬锁零扣真钻；需真实送礼时关闭总开关即可。"
         }
     ];
 }
@@ -1494,32 +1496,39 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.title = @"更新日志";
     self.releases = @[
         @{
+            @"version": @"v1.0.4",
+            @"body": @"• 新增「防误触与直播人数」模块：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认（带防误拦保护，不拦顶部关注标签与主页统计数）\n"
+                     @"• 新增「直播显示实时人数」：开启后直接修改直播间右上角原生人数显示为精确实时在线人数，不再折叠为模糊万字\n"
+                     @"• 移除三指双击呼出插件手势，保留抖音设置入口、长按视频快捷卡片与小熊悬浮球入口\n"
+                     @"• 「伪装主页」体验优化：全面更名为「伪装主页」，封面快捷按钮焕新为清爽「✦ 伪装」样式，并同步更新全部提示文案、使用说明与更新日志"
+        },
+        @{
             @"version": @"v1.0.3",
-            @"body": @"• 全新上线「本地刷礼」（直播间本地刷礼物，适配 40.6.0）：支持自定义虚拟钻石余额、原生礼物面板直点播放官方全屏特效与连击条（送礼不自动关栏）、礼物栏钻石旁财富等级显示（Lv.1~75）、在线观众榜榜一同步与神秘/稀有礼物捕获库，底层硬锁零扣真钻且零干扰正常聊天\n"
-                     @"• 全新升级「小熊快捷悬浮球」：自定义纸箱小熊圆形头像悬浮窗，轻点弹出九宫格快捷功能中心一键直达全部 9 项插件功能，长按直达完整设置页，主设置页顶部新增快捷悬浮球独立开关\n"
+            @"body": @"• 全新上线「本地刷礼」（直播间本地刷礼物，适配 40.6.0）：支持自定义虚拟钻石余额、原生礼物面板直点播放官方全屏特效与连击条（送礼不自动关栏）、礼物栏钻石旁财富等级独立开关（Lv.1~75）、在线观众榜榜一同步与神秘/稀有礼物捕获库，底层硬锁零扣真钻\n"
+                     @"• 全新升级「小熊快捷悬浮球」：自定义纸箱小熊圆形头像悬浮窗，轻点弹出快捷功能中心一键直达全部核心功能，长按直达完整设置页，主设置页顶部新增快捷悬浮球独立开关\n"
                      @"• 升级「作品数据 · 解析接口」：支持 TikHub 单 Key 查真实精确播放量（内置官方 + 国内镜像双线路，附官网一键跳转链接），同时兼容自定义接口 URL\n"
                      @"• 升级「消息防撤回」：新增已接收私信本地持久缓存，修复顶部通知重启重复弹、多条重叠挡点击、同消息二次弹窗与自己撤回误弹等 4 个 Bug\n"
                      @"• 新增基于 DYYY 开源项目声明与致谢，及 Telegram 反馈渠道 @HS1306BTI"
         },
         @{
             @"version": @"v1.0.2",
-            @"body": @"• 深度修复「小丑模式」：恢复原主页不再关闭总开关；严格隔离仅作用于「我」主页，彻底修复污染他人主页与按钮重叠；修复下拉越界判定，下滑浏览作品不再误恢复或底部混入自己作品，并补齐作品播放量\n"
+            @"body": @"• 深度修复「伪装主页」：恢复原主页不再关闭总开关；严格隔离仅作用于「我」主页，彻底修复污染他人主页与按钮重叠；修复下拉越界判定，下滑浏览作品不再误恢复或底部混入自己作品，并补齐作品播放量\n"
                      @"• 修复「消息防撤回」拦截成功但聊天消息旁未显示琥珀色「已防撤回」标签的问题，支持实时刷新与明暗双主题高对比度显示\n"
                      @"• 修复长按视频菜单使用一次后二次无法弹出的状态锁问题\n"
                      @"• 修复「无水印保存」进度条卡死问题，升级实时进度与相册写入完成提示+震动反馈\n"
                      @"• 「作品数据」新增自定义「解析接口」与可选 API Key 支持（支持 Bearer / X-API-Key 请求头及占位符）\n"
-                     @"• 「小丑模式」新增 10 秒阅读 + 手动输入免责语句门禁（不影响其他功能）\n"
+                     @"• 「伪装主页」新增 10 秒阅读 + 手动输入免责语句门禁（不影响其他功能）\n"
                      @"• 精简全插件功能命名，新增内置「更新日志」并同步更新「使用说明」与免责声明"
         },
         @{
             @"version": @"v1.0.1",
             @"body": @"• 新增视频长按菜单顶部快捷卡片（「推荐 / 转发到日常 / 合拍」正上方），一键调用获取作品数据、无水印保存、原声识曲、AI 分析视频、打开虎渐渐助手（关闭悬浮球也能用）\n"
-                     @"• 全面重写插件内置「使用说明」，补充三大快捷入口与八大核心模块完整教程"
+                     @"• 全面重写插件内置「使用说明」，补充快捷入口与核心模块完整教程"
         },
         @{
             @"version": @"v1.0.0 · 首个正式版",
             @"body": @"• 全新温暖活力琥珀炭黑（Warm Amber Charcoal）控制面板，纯 Objective-C Runtime 编写，零 CydiaSubstrate 依赖、0ms 异步冷启动\n"
-                     @"• 集齐八大实测可用核心模块：作品详细数据卡片（含主页链接）、播放与刷视频增强（40.6.0 实证精准适配 + 挂载自检）、私信防撤回与琥珀档案馆（关闭 0 挂载、开启无锁透传正常私信）、无水印解析与保存、AI 多模型视频分析助手、关注僵尸/停更号清理、免权限 Shazam 一键识曲、原生 UI 变身小丑主页模拟"
+                     @"• 集齐八大实测可用核心模块：作品详细数据卡片（含主页链接）、播放与刷视频增强（40.6.0 实证精准适配 + 挂载自检）、私信防撤回与琥珀档案馆（关闭 0 挂载、开启无锁透传正常私信）、无水印解析与保存、AI 多模型视频分析助手、关注僵尸/停更号清理、免权限 Shazam 一键识曲、原生 UI 伪装主页模拟"
         }
     ];
 }
@@ -1615,7 +1624,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.imageView.image = DAISymbolImage(@"doc.text.fill", DAIAccentTeal());
         } else if (indexPath.row == 1) {
             cell.textLabel.text = @"使用说明";
-            cell.detailTextLabel.text = @"长按视频菜单、八大核心功能与常见问题教程";
+            cell.detailTextLabel.text = @"长按视频菜单、十大核心功能与常见问题教程";
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.imageView.image = DAISymbolImage(@"book.fill", [UIColor systemIndigoColor]);
         } else {
@@ -1750,6 +1759,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         vc = [[DAIAIHubSettingsViewController alloc] init];
     } else if ([moduleKey isEqualToString:@"music"]) {
         vc = [[DAIMusicConfigViewController alloc] init];
+    } else if ([moduleKey isEqualToString:@"confirm"]) {
+        vc = [DAIConfirmGuard createSettingsViewController];
     }
     if (!vc) {
         [self presentFromTopViewController];
@@ -1783,8 +1794,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     NSInteger pbCnt = [cfg activePlaybackFeatureCount];
     [pills addObject:(pbCnt > 0 ? [NSString stringWithFormat:@"播放增强 %ld", (long)pbCnt] : @"播放增强")];
     [pills addObject:(cfg.recallGuardEnabled ? @"防撤回已开" : @"防撤回")];
-    [pills addObject:(cfg.pluginEnabled ? @"AI 已开" : @"AI 助手")];
-    [pills addObject:([DAIJokerProfile isCurrentlyActive] ? @"小丑生效中" : @"变身小丑")];
+    [pills addObject:(cfg.pluginEnabled ? @"悬浮球已开" : @"悬浮球")];
+    [pills addObject:([DAIJokerProfile isCurrentlyActive] ? @"伪装生效中" : @"伪装主页")];
     self.tableView.tableHeaderView = [DAITheme buildHubHeroHeaderWithWidth:self.view.bounds.size.width
                                                                versionText:[NSString stringWithFormat:@"v%@", [DAIConfig pluginVersion]]
                                                                statusPills:pills];
@@ -1834,14 +1845,14 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"开启后在屏幕边缘显示小熊快捷悬浮球，轻点一键呼出全部 9 项插件功能，长按直达本设置页。";
-    if (section == 1) return @"刷视频时长按画面也可呼出快捷卡片；任意界面三指双击同样可打开本面板。";
+    if (section == 0) return @"开启后在屏幕边缘显示小熊快捷悬浮球，轻点一键呼出全部核心功能，长按直达本设置页。";
+    if (section == 1) return @"刷视频时长按画面也可呼出快捷卡片；也可以从抖音「设置」或小熊悬浮球进入本面板。";
     return @"有 Bug 反馈或功能建议，欢迎私信 Telegram @HS1306BTI（点「关于与声明」可一键跳转或复制）。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    return section == 1 ? 9 : 5;
+    return section == 1 ? 10 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1910,19 +1921,25 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.detailTextLabel.textColor = [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"music.note", [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0]);
         } else if (indexPath.row == 7) {
-            cell.textLabel.text = @"小丑模式";
+            cell.textLabel.text = @"伪装主页";
             NSString *jSummary = [DAIJokerProfile activeTargetSummary];
             cell.detailTextLabel.text = jSummary
                 ? [NSString stringWithFormat:@"模拟中：%@", jSummary]
-                : (cfg.jokerEnabled ? @"已开启 · 浏览他人主页点封面 🤡 变身" : @"本机「我」主页模拟，不影响真实资料");
+                : (cfg.jokerEnabled ? @"已开启 · 浏览他人主页点封面「✦ 伪装」" : @"本机「我」主页模拟，不影响真实资料");
             cell.detailTextLabel.textColor = jSummary ? [DAITheme amberLightText] : [DAITheme secondaryText];
-            cell.imageView.image = DAISymbolImage(@"theatermasks.fill", [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0]);
-        } else {
+            cell.imageView.image = DAISymbolImage(@"person.2.crop.square.stack.fill", [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0]);
+        } else if (indexPath.row == 8) {
             cell.textLabel.text = @"本地刷礼";
             BOOL active = [DAILiveLocalGift isCurrentlyActive];
             cell.detailTextLabel.text = [DAILiveLocalGift summaryTextForCurrentConfig];
             cell.detailTextLabel.textColor = active ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"gift.fill", [DAITheme amberAccent]);
+        } else {
+            cell.textLabel.text = @"防误触与直播人数";
+            BOOL active = ([DAIConfirmGuard hasAnyConfirmEnabled] || cfg.liveRealtimeViewerCountEnabled);
+            cell.detailTextLabel.text = [DAIConfirmGuard summaryTextForCurrentConfig];
+            cell.detailTextLabel.textColor = active ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
+            cell.imageView.image = DAISymbolImage(@"hand.raised.circle.fill", [DAITheme emeraldAccent]);
         }
         return cell;
     }
@@ -1994,8 +2011,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             [self.navigationController pushViewController:[[DAIMusicConfigViewController alloc] init] animated:YES];
         } else if (indexPath.row == 7) {
             [self.navigationController pushViewController:[[DAIJokerSettingsViewController alloc] init] animated:YES];
-        } else {
+        } else if (indexPath.row == 8) {
             [self.navigationController pushViewController:[DAILiveLocalGift createSettingsViewController] animated:YES];
+        } else {
+            [self.navigationController pushViewController:[DAIConfirmGuard createSettingsViewController] animated:YES];
         }
         return;
     }

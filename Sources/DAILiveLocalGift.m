@@ -4,6 +4,7 @@
 #import "DAISafeHook.h"
 #import "DAIVideoExtractor.h"
 #import "DAIJokerProfile.h"
+#import "DAIConfirmGuard.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <os/lock.h>
@@ -12,6 +13,7 @@
 #pragma mark - Global Runtime State
 
 static BOOL gDAILiveGiftInstalled = NO;
+static BOOL gDAILiveDispatcherObserverInstalled = NO;
 static NSMutableArray<NSString *> *gDAILiveGiftHookLogs = nil;
 static os_unfair_lock gDAILiveGiftLock = OS_UNFAIR_LOCK_INIT;
 
@@ -1091,22 +1093,8 @@ static void DAILGInstallVerifiedHooks(void) {
         }
     }
 
-    // 4. IESLiveIMMessageDispatcher.messageDidDispatch: (Strictly passive after-dispatch observer — ZERO chat interference!)
-    Class dispCls = NSClassFromString(@"IESLiveIMMessageDispatcher");
-    if (dispCls) {
-        SEL sDisp = NSSelectorFromString(@"messageDidDispatch:");
-        Method mDisp = class_getInstanceMethod(dispCls, sDisp);
-        if (mDisp) {
-            __block IMP origDisp = method_getImplementation(mDisp);
-            IMP replDisp = imp_implementationWithBlock(^(id selfObj, id msg) {
-                if (origDisp) ((void (*)(id, SEL, id))origDisp)(selfObj, sDisp, msg);
-                DAILGObserveIncomingLiveMessageReadOnly(selfObj, msg);
-            });
-            IMP actual = DAISafeSwizzle(dispCls, sDisp, NO, 'v', "@", replDisp);
-            if (actual) { origDisp = actual; DAILGLogHook(@"IESLiveIMMessageDispatcher", @"messageDidDispatch:", YES, DAILGMethodDesc(dispCls, sDisp)); }
-            else { imp_removeBlock(replDisp); }
-        }
-    }
+    // 4. IESLiveIMMessageDispatcher.messageDidDispatch: (Shared passive after-dispatch observer for Local Gift + Realtime Viewer Count!)
+    [DAILiveLocalGift ensureLiveDispatcherObserverInstalled];
 
     // 5. HTSLiveGiftStore (Capture live gift catalog & toUser)
     Class giftStoreCls = NSClassFromString(@"HTSLiveGiftStore");
@@ -1891,6 +1879,32 @@ static void DAILGInstallVerifiedHooks(void) {
     gDAILiveGiftHookLogs = [NSMutableArray array];
     DAILGInitCollectionsOnce();
     DAILGInstallVerifiedHooks();
+}
+
++ (void)ensureLiveDispatcherObserverInstalled {
+    if (gDAILiveDispatcherObserverInstalled) return;
+    Class dispCls = NSClassFromString(@"IESLiveIMMessageDispatcher");
+    if (!dispCls) return;
+    SEL sDisp = NSSelectorFromString(@"messageDidDispatch:");
+    Method mDisp = class_getInstanceMethod(dispCls, sDisp);
+    if (!mDisp) return;
+    gDAILiveDispatcherObserverInstalled = YES;
+    __block IMP origDisp = method_getImplementation(mDisp);
+    IMP replDisp = imp_implementationWithBlock(^(id selfObj, id msg) {
+        if (origDisp) ((void (*)(id, SEL, id))origDisp)(selfObj, sDisp, msg);
+        if (gDAILiveGiftInstalled) {
+            DAILGObserveIncomingLiveMessageReadOnly(selfObj, msg);
+        }
+        [DAIConfirmGuard observeLiveDispatchedMessage:msg fromDispatcher:selfObj];
+    });
+    IMP actual = DAISafeSwizzle(dispCls, sDisp, NO, 'v', "@", replDisp);
+    if (actual) {
+        origDisp = actual;
+        if (!gDAILiveGiftHookLogs) gDAILiveGiftHookLogs = [NSMutableArray array];
+        DAILGLogHook(@"IESLiveIMMessageDispatcher", @"messageDidDispatch:", YES, DAILGMethodDesc(dispCls, sDisp));
+    } else {
+        imp_removeBlock(replDisp);
+    }
 }
 
 + (BOOL)isCurrentlyActive {

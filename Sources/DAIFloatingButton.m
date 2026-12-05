@@ -13,6 +13,7 @@
 #import "DAILiveLocalGift.h"
 #import "DAIPlaybackEnhance.h"
 #import "DAIRecallGuard.h"
+#import "DAIConfirmGuard.h"
 
 static NSString * const kDAIBtnCenterXKey = @"dai_btn_center_x";
 static NSString * const kDAIBtnCenterYKey = @"dai_btn_center_y";
@@ -152,7 +153,7 @@ static __weak DAIQuickHubOverlayView *gActiveQuickHub = nil;
         @{@"key": @"music",    @"title": @"一键识曲",   @"icon": @"music.note",                    @"tint": [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0], @"on": @NO},
         @{@"key": @"ai",       @"title": @"AI 分析",   @"icon": @"sparkles",                      @"tint": [DAITheme amberLightText],                               @"on": @NO},
         @{@"key": @"live",     @"title": @"本地刷礼",   @"icon": @"gift.fill",                     @"tint": [DAITheme amberAccent],                                  @"on": @(liveGiftOn)},
-        @{@"key": @"joker",    @"title": @"小丑模式",   @"icon": @"theatermasks.fill",             @"tint": [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0], @"on": @(jokerOn)},
+        @{@"key": @"joker",    @"title": @"伪装主页",   @"icon": @"person.2.crop.square.stack.fill", @"tint": [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0], @"on": @(jokerOn)},
         @{@"key": @"recall",   @"title": @"消息防撤回", @"icon": @"lock.shield.fill",              @"tint": [DAITheme emeraldAccent],                                @"on": @(recallOn)},
         @{@"key": @"playback", @"title": @"播放增强",   @"icon": @"bolt.circle.fill",              @"tint": [DAITheme amberAccent],                                  @"on": @(playbackOn)},
         @{@"key": @"cleaner",  @"title": @"关注清理",   @"icon": @"person.crop.circle.badge.minus",@"tint": [DAITheme coralDanger],                                  @"on": @NO}
@@ -203,16 +204,32 @@ static __weak DAIQuickHubOverlayView *gActiveQuickHub = nil;
         [self.cardView addSubview:tile];
     }
 
-    // Bottom Quick Strip
+    // Bottom Quick Strip: 防误触/直播人数 + 全部设置
+    BOOL confirmOn = ([DAIConfirmGuard hasAnyConfirmEnabled] || cfg.liveRealtimeViewerCountEnabled);
+    CGFloat halfStripW = floor((cardW - padX * 2.0 - gap) * 0.5);
+
+    UIButton *guardBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    guardBtn.frame = CGRectMake(padX, footerTop, halfStripW, footerH);
+    guardBtn.backgroundColor = confirmOn ? [[DAITheme emeraldAccent] colorWithAlphaComponent:0.16] : [UIColor colorWithRed:0.14 green:0.14 blue:0.17 alpha:1.0];
+    guardBtn.layer.cornerRadius = 12.0;
+    guardBtn.layer.borderWidth = confirmOn ? 1.0 : 0.7;
+    guardBtn.layer.borderColor = confirmOn ? [[DAITheme emeraldAccent] colorWithAlphaComponent:0.65].CGColor : [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [guardBtn setTitle:@"🛡️ 防误触/人数" forState:UIControlStateNormal];
+    [guardBtn setTitleColor:(confirmOn ? [DAITheme emeraldAccent] : [DAITheme primaryText]) forState:UIControlStateNormal];
+    guardBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    guardBtn.accessibilityIdentifier = @"confirm";
+    [guardBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [self.cardView addSubview:guardBtn];
+
     UIButton *setBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    setBtn.frame = CGRectMake(padX, footerTop, cardW - padX * 2.0, footerH);
+    setBtn.frame = CGRectMake(padX + halfStripW + gap, footerTop, cardW - padX * 2.0 - halfStripW - gap, footerH);
     setBtn.backgroundColor = [DAITheme amberSoftBg];
     setBtn.layer.cornerRadius = 12.0;
     setBtn.layer.borderWidth = 0.8;
     setBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.45].CGColor;
-    [setBtn setTitle:@"⚙️ 打开全部设置面板" forState:UIControlStateNormal];
+    [setBtn setTitle:@"⚙️ 全部设置" forState:UIControlStateNormal];
     [setBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
-    setBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    setBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
     setBtn.accessibilityIdentifier = @"settings";
     [setBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
     [self.cardView addSubview:setBtn];

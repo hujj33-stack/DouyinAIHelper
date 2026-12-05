@@ -152,7 +152,7 @@
     subLbl.textColor = [self secondaryText];
     [card addSubview:subLbl];
 
-    NSArray<NSString *> *usePills = (pills.count > 0) ? pills : @[@"播放增强", @"AI 助手", @"关注清理", @"变身小丑"];
+    NSArray<NSString *> *usePills = (pills.count > 0) ? pills : @[@"播放增强", @"防误触", @"悬浮球", @"伪装主页"];
     CGFloat px = 30.0;
     for (NSString *p in usePills) {
         UILabel *pl = [[UILabel alloc] init];

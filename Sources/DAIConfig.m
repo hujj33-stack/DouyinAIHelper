@@ -20,6 +20,10 @@ static NSString * const kDAILiveGiftWealthLevelEnabledKey = @"dai_v103_live_gift
 static NSString * const kDAILiveGiftWealthLevelKey   = @"dai_v103_live_gift_wealth_level";
 static NSString * const kDAILiveGiftSyncRankKey      = @"dai_v103_live_gift_sync_rank";
 static NSString * const kDAILiveGiftEnterBannerKey   = @"dai_v103_live_gift_enter_banner";
+static NSString * const kDAIConfirmFollowKey         = @"dai_v104_confirm_follow";
+static NSString * const kDAIConfirmLikeKey           = @"dai_v104_confirm_like";
+static NSString * const kDAIConfirmCollectKey        = @"dai_v104_confirm_collect";
+static NSString * const kDAILiveRealtimeCountKey     = @"dai_v104_live_realtime_count";
 static NSString * const kDAILiveGiftDisclaimerKey    = @"dai_v103_live_gift_disclaimer";
 
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
@@ -313,6 +317,34 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setLiveLocalEnterBannerEnabled:(BOOL)v {
     [[self defaults] setBool:v forKey:kDAILiveGiftEnterBannerKey];
+}
+
+- (BOOL)confirmFollowEnabled {
+    return [[self defaults] boolForKey:kDAIConfirmFollowKey];
+}
+- (void)setConfirmFollowEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIConfirmFollowKey];
+}
+
+- (BOOL)confirmLikeEnabled {
+    return [[self defaults] boolForKey:kDAIConfirmLikeKey];
+}
+- (void)setConfirmLikeEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIConfirmLikeKey];
+}
+
+- (BOOL)confirmCollectEnabled {
+    return [[self defaults] boolForKey:kDAIConfirmCollectKey];
+}
+- (void)setConfirmCollectEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIConfirmCollectKey];
+}
+
+- (BOOL)liveRealtimeViewerCountEnabled {
+    return [[self defaults] boolForKey:kDAILiveRealtimeCountKey];
+}
+- (void)setLiveRealtimeViewerCountEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAILiveRealtimeCountKey];
 }
 
 - (BOOL)hasAcceptedLiveGiftDisclaimer {

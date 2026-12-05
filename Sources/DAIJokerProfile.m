@@ -1342,7 +1342,7 @@ static void DAIShowQuickJokerButtonOnProfileVC(UIViewController * _Nullable prof
         if (!gQuickJokerButton) {
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
             btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46];
-            [btn setTitle:@"🤡 变身" forState:UIControlStateNormal];
+            [btn setTitle:@"✦ 伪装" forState:UIControlStateNormal];
             [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
             btn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
             btn.layer.cornerRadius = 15.0;
@@ -1679,17 +1679,17 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
         DAIJokerFormatCount(target.followerCount),
         target.awemeCount];
 
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🤡 确认变身小丑目标"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"✦ 确认伪装主页目标"
                                                                 message:msg
                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"确认变身" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认伪装" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
         gActiveJokerTarget = target;
         gActiveJokerTarget.displayUserModel = DAIBuildDisplayUserModel(target);
         [[NSUserDefaults standardUserDefaults] setObject:[target toDictionary] forKey:kDAIJokerTargetKey];
         [[NSUserDefaults standardUserDefaults] synchronize];
         [DAIConfig shared].jokerEnabled = YES;
         DAIRefreshNativeHomeProfile();
-        DAIJokerShowToast([NSString stringWithFormat:@"🤡 已变身为「%@」，切到「我」查看原生主页", target.nickname]);
+        DAIJokerShowToast([NSString stringWithFormat:@"✦ 已伪装为「%@」，切到「我」查看原生主页", target.nickname]);
         if (onActivated) onActivated();
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -1804,7 +1804,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     if (wasActive) {
         DAIRefreshNativeHomeProfile();
         if (showToast) {
-            DAIJokerShowToast(@"🤡 已恢复本人真实主页（小丑模式开关仍保持开启）");
+            DAIJokerShowToast(@"✦ 已恢复本人真实主页（伪装主页开关仍保持开启）");
         }
     }
 }
@@ -1859,7 +1859,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
         }];
         return;
     }
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🤡 变身小丑 · 选择目标主页"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"✦ 伪装主页 · 选择目标主页"
                                                                 message:@"输入目标账号的抖音号，或粘贴对方个人主页分享链接（本机原生 UI 渲染替换，不影响真实账号）："
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField * _Nonnull tf) {
@@ -1990,7 +1990,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
                 NSString *uid = DAIJokerStr(best[@"uid"]);
                 [self fetchProfileBySecUid:sec uid:uid presenter:presenter onActivated:onActivated];
             } else {
-                DAIJokerShowToast(@"未查到该抖音号，建议直接点开对方主页点击封面右上角「🤡 变身」按钮");
+                DAIJokerShowToast(@"未查到该抖音号，建议直接点开对方主页点击封面右上角「✦ 伪装」按钮");
             }
         });
     });
@@ -2023,7 +2023,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
                         if (t2) {
                             DAIPresentJokerConfirmForTarget(t2, presenter, onActivated);
                         } else {
-                            DAIJokerShowToast(@"未能拉取对方资料，请直接打开对方主页后点击封面右上角「🤡 变身」");
+                            DAIJokerShowToast(@"未能拉取对方资料，请直接打开对方主页后点击封面右上角「✦ 伪装」");
                         }
                     });
                 });
@@ -2053,7 +2053,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
         return;
     }
 
-    NSString * const requiredPhrase = @"我已知晓小丑模式仅限本机娱乐，严禁冒充他人，一切后果自负";
+    NSString * const requiredPhrase = @"我已知晓伪装主页仅限本机娱乐，严禁冒充他人，一切后果自负";
 
     UIViewController *gateVC = [[UIViewController alloc] init];
     gateVC.modalPresentationStyle = UIModalPresentationOverFullScreen;
@@ -2090,7 +2090,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     ]];
 
     UILabel *titleLbl = [[UILabel alloc] init];
-    titleLbl.text = @"🤡 「变身小丑」专项免责确认";
+    titleLbl.text = @"✦ 「伪装主页」专项免责确认";
     titleLbl.font = [UIFont boldSystemFontOfSize:17.5];
     titleLbl.textColor = [DAITheme amberLightText];
     titleLbl.textAlignment = NSTextAlignmentCenter;
@@ -2103,7 +2103,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     NSString *body = @"1. 本功能仅在当前设备界面展示层模拟目标主页视觉效果，绝不修改服务器真实账号资料或他人所见页面；\n"
                      @"2. 仅供个人正当娱乐、测试与学习研究，严禁利用截图或录屏冒充他人身份、误导他人、进行欺骗、诈骗、交易背书或任何违法违规行为；\n"
                      @"3. 使用本功能所引发的一切法律责任、平台风控后果及纠纷均由使用者本人独立承担，插件作者不承担任何责任；\n"
-                     @"4. 未完成下方手动确认仅锁定「变身小丑」功能，插件其他全部功能（作品数据、长按菜单、无水印保存、防撤回、AI 分析等）均可正常使用。";
+                     @"4. 未完成下方手动确认仅锁定「伪装主页」功能，插件其他全部功能（作品数据、长按菜单、无水印保存、防撤回、AI 分析等）均可正常使用。";
     warnLbl.attributedText = [[NSAttributedString alloc] initWithString:body attributes:@{
         NSFontAttributeName: [UIFont systemFontOfSize:12.8],
         NSForegroundColorAttributeName: [DAITheme primaryText],
@@ -2167,7 +2167,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
     [stack addArrangedSubview:confirmBtn];
 
     UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [cancelBtn setTitle:@"暂不使用小丑模式（不影响其他功能）" forState:UIControlStateNormal];
+    [cancelBtn setTitle:@"暂不使用伪装主页（不影响其他功能）" forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[DAITheme secondaryText] forState:UIControlStateNormal];
     cancelBtn.titleLabel.font = [UIFont systemFontOfSize:13.0];
     [cancelBtn.heightAnchor constraintEqualToConstant:32.0].active = YES;
@@ -2191,7 +2191,7 @@ static void DAIPresentJokerConfirmForTarget(DAIJokerTarget *target, UIViewContro
         } else if (!matched) {
             [weakConfirm setTitle:@"请完整输入上方确认语句" forState:UIControlStateNormal];
         } else {
-            [weakConfirm setTitle:@"✅ 我已知晓并解锁「变身小丑」" forState:UIControlStateNormal];
+            [weakConfirm setTitle:@"✅ 我已知晓并解锁「伪装主页」" forState:UIControlStateNormal];
         }
         if (entered.length == 0) {
             weakHint.textColor = [DAITheme secondaryText];

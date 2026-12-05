@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface DAILiveLocalGift : NSObject
 
 + (void)installIfEnabled;
++ (void)ensureLiveDispatcherObserverInstalled;
 + (BOOL)isCurrentlyActive;
 + (BOOL)isWealthLevelActive;
 + (NSString *)summaryTextForCurrentConfig;

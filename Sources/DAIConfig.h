@@ -4,11 +4,11 @@
 NS_ASSUME_NONNULL_BEGIN
 
 #ifndef DAI_VERSION
-#define DAI_VERSION "1.0.3"
+#define DAI_VERSION "1.0.4"
 #endif
 
 #ifndef DAI_BUILD_TIME
-#define DAI_BUILD_TIME "2026-12-05"
+#define DAI_BUILD_TIME "2026-12-06"
 #endif
 
 static NSString * const kDAIRepoURLString = @"https://github.com/hujj33-stack/DouyinAIHelper";
@@ -101,6 +101,12 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL liveLocalSyncRankEnabled;
 @property (nonatomic, assign) BOOL liveLocalEnterBannerEnabled;
 @property (nonatomic, assign) BOOL hasAcceptedLiveGiftDisclaimer;
+
+// v1.0.4 Anti-Misclick Confirmations (Follow / Like / Collect) & Live Real-Time Viewer Count
+@property (nonatomic, assign) BOOL confirmFollowEnabled;
+@property (nonatomic, assign) BOOL confirmLikeEnabled;
+@property (nonatomic, assign) BOOL confirmCollectEnabled;
+@property (nonatomic, assign) BOOL liveRealtimeViewerCountEnabled;
 
 // v4.4 Verified Playback & Feed Enhancements (40.6.0 exact selectors)
 @property (nonatomic, assign) BOOL playbackAutoPlayNext;
