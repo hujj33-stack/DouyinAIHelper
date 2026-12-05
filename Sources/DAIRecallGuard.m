@@ -26,6 +26,8 @@ static BOOL gDAIRUpdatingCellBadge = NO;
 static NSString *gDAILastSeenCellClass = nil;
 static BOOL gDAILastCellHadIDs = NO;
 static NSUInteger gDAIBadgesAttachedCount = 0;
+static __weak UIView *gDAIActiveRecallToastBanner = nil;
+static uint64_t gDAIRecallToastGen = 0;
 
 // Direct lock-free static IMPs captured BEFORE method_setImplementation (zero race, zero dict lookup on TIMX background threads!)
 static IMP gOrig_TIMX_SetContent = NULL;
@@ -68,6 +70,7 @@ static void DAIRInitStateOnce(void) {
                 if ([v isKindOfClass:[NSDictionary class]]) {
                     gDAIMemoryContentMap[k] = v;
                     DAIRAddNormalizedIDString(k, gDAIRecalledKeySet);
+                    DAIRAddNormalizedIDString(k, gDAIToastedKeySet);
                 }
             }
         }
@@ -78,12 +81,14 @@ static void DAIRInitStateOnce(void) {
                     NSString *mk = item[@"msgKey"];
                     if ([mk isKindOfClass:[NSString class]] && mk.length > 0) {
                         DAIRAddNormalizedIDString(mk, gDAIRecalledKeySet);
+                        DAIRAddNormalizedIDString(mk, gDAIToastedKeySet);
                     }
                     NSArray *allIds = item[@"allIds"];
                     if ([allIds isKindOfClass:[NSArray class]]) {
                         for (id aid in allIds) {
                             if ([aid isKindOfClass:[NSString class]]) {
                                 DAIRAddNormalizedIDString((NSString *)aid, gDAIRecalledKeySet);
+                                DAIRAddNormalizedIDString((NSString *)aid, gDAIToastedKeySet);
                             }
                         }
                     }
@@ -322,21 +327,62 @@ static BOOL DAIRIsMessageKeyRecalled(NSString *msgKey) {
     return yes;
 }
 
+static NSString *DAIRCurrentLoginUID(void) {
+    NSArray<NSString *> *clsNames = @[@"AWEUserService", @"DYUserServiceImp", @"AWEAccountManager"];
+    NSArray<NSString *> *singletonSels = @[@"sharedService", @"sharedInstance", @"defaultService", @"sharedManager"];
+    for (NSString *cn in clsNames) {
+        Class cls = NSClassFromString(cn);
+        if (!cls) continue;
+        for (NSString *ss in singletonSels) {
+            SEL s = NSSelectorFromString(ss);
+            if (![cls respondsToSelector:s]) continue;
+            id inst = nil;
+            @try { inst = ((id (*)(id, SEL))objc_msgSend)(cls, s); } @catch (NSException *e) {}
+            if (!inst) continue;
+            id u = DAIRKVC(inst, @"currentLoginUser") ?: DAIRKVC(inst, @"currentUser");
+            NSString *uid = DAIRStr(DAIRKVC(u, @"userID"));
+            if (uid.length > 0 && ![uid isEqualToString:@"0"]) return uid;
+        }
+    }
+    return @"";
+}
+
+static BOOL DAIRIsMessageSentBySelf(id msg) {
+    if (!msg) return NO;
+    id isSelf = DAIRKVC(msg, @"isSelf");
+    if ([isSelf respondsToSelector:@selector(boolValue)] && [isSelf boolValue]) return YES;
+    NSString *sender = DAIRStr(DAIRKVC(msg, @"sender"));
+    if (sender.length > 0) {
+        NSString *myUID = DAIRCurrentLoginUID();
+        if (myUID.length > 0 && [sender isEqualToString:myUID]) return YES;
+    }
+    return NO;
+}
+
 static void DAIRShowRecallAmberToast(NSString *summaryText) {
     if (![DAIConfig shared].recallShowToast) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = [DAIVideoExtractor activeKeyWindow];
         if (!win) return;
+
+        // Replace any existing active toast cleanly so multiple recalls NEVER overlap/stack!
+        if (gDAIActiveRecallToastBanner) {
+            [gDAIActiveRecallToastBanner removeFromSuperview];
+            gDAIActiveRecallToastBanner = nil;
+        }
+        uint64_t myGen = ++gDAIRecallToastGen;
+
         NSString *preview = summaryText ?: @"[消息]";
         if (preview.length > 36) preview = [[preview substringToIndex:36] stringByAppendingString:@"…"];
 
         UIView *banner = [[UIView alloc] init];
+        banner.userInteractionEnabled = NO; // Never block taps on chat back button or navigation bar!
         banner.backgroundColor = [DAITheme cardBg];
         banner.layer.cornerRadius = 14.0;
         banner.layer.borderWidth = 1.0;
-        banner.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.75].CGColor;
+        banner.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.78].CGColor;
         banner.layer.shadowColor = [UIColor blackColor].CGColor;
-        banner.layer.shadowOpacity = 0.4;
+        banner.layer.shadowOpacity = 0.42;
         banner.layer.shadowRadius = 10;
         banner.layer.shadowOffset = CGSizeMake(0, 4);
 
@@ -345,27 +391,32 @@ static void DAIRShowRecallAmberToast(NSString *summaryText) {
         lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
         lbl.textColor = [DAITheme amberLightText];
         lbl.numberOfLines = 2;
+        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
         lbl.textAlignment = NSTextAlignmentCenter;
 
-        CGFloat maxW = MIN(win.bounds.size.width - 40.0, 340.0);
-        CGSize textSz = [lbl sizeThatFits:CGSizeMake(maxW - 28.0, 60.0)];
-        CGFloat bw = MAX(180.0, textSz.width + 28.0);
-        CGFloat bh = MAX(38.0, textSz.height + 16.0);
-        CGFloat topY = win.safeAreaInsets.top + 10.0;
-        banner.frame = CGRectMake((win.bounds.size.width - bw) * 0.5, topY - 20.0, bw, bh);
+        CGFloat maxW = MIN(win.bounds.size.width - 36.0, 340.0);
+        CGSize textSz = [lbl sizeThatFits:CGSizeMake(maxW - 28.0, 56.0)];
+        CGFloat bw = MIN(maxW, MAX(180.0, ceil(textSz.width) + 28.0));
+        CGFloat bh = MAX(38.0, ceil(textSz.height) + 16.0);
+        // Sit just below the chat navigation bar & Dynamic Island so it never obscures the back button or nickname
+        CGFloat topY = win.safeAreaInsets.top + 48.0;
+        banner.frame = CGRectMake(floor((win.bounds.size.width - bw) * 0.5), topY - 16.0, bw, bh);
         lbl.frame = CGRectMake(14.0, 8.0, bw - 28.0, bh - 16.0);
         [banner addSubview:lbl];
         banner.alpha = 0.0;
         [win addSubview:banner];
+        gDAIActiveRecallToastBanner = banner;
 
-        [UIView animateWithDuration:0.25 animations:^{
+        [UIView animateWithDuration:0.22 animations:^{
             banner.alpha = 1.0;
-            banner.frame = CGRectMake((win.bounds.size.width - bw) * 0.5, topY, bw, bh);
+            banner.frame = CGRectMake(floor((win.bounds.size.width - bw) * 0.5), topY, bw, bh);
         } completion:^(BOOL finished) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [UIView animateWithDuration:0.25 animations:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (gDAIRecallToastGen != myGen || banner.superview == nil) return;
+                [UIView animateWithDuration:0.22 animations:^{
                     banner.alpha = 0.0;
                 } completion:^(BOOL f2) {
+                    if (gDAIActiveRecallToastBanner == banner) gDAIActiveRecallToastBanner = nil;
                     [banner removeFromSuperview];
                 }];
             });
@@ -390,6 +441,8 @@ static NSDictionary *DAIRSanitizeDictForPlist(NSDictionary *dict) {
 
 static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable originalContent) {
     if (!msg) return;
+    // Ignore messages recalled by self so recalling your own message never triggers a false "已防撤回" notification!
+    if (DAIRIsMessageSentBySelf(msg)) return;
     DAIRInitStateOnce();
 
     objc_setAssociatedObject(msg, &kDAIAssocWasRecalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -416,29 +469,41 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
     NSString *timeStr = [df stringFromDate:[NSDate date]];
 
     __block BOOL shouldToast = NO;
+    BOOL hasValidSnapshot = DAIRContentIsValidSnapshot(snapshot);
     NSArray<NSString *> *allIdList = allIds.allObjects;
     dispatch_sync(gDAIRecallStateQueue, ^{
+        BOOL alreadyToastedOrKnown = NO;
+        for (NSString *k in allIdList) {
+            if ([gDAIToastedKeySet containsObject:k] || [gDAIRecalledKeySet containsObject:k]) {
+                alreadyToastedOrKnown = YES;
+                break;
+            }
+        }
         for (NSString *k in allIdList) {
             [gDAIRecalledKeySet addObject:k];
+            [gDAIToastedKeySet addObject:k];
         }
         if ([summary isKindOfClass:[NSString class]] && summary.length > 0 && ![summary hasPrefix:@"["]) {
             [gDAIRecalledSummaryTexts addObject:summary];
         }
-        if (DAIRContentIsValidSnapshot(snapshot)) {
+        if (hasValidSnapshot) {
             gDAIMemoryContentMap[msgKey] = snapshot;
         }
-        if (![gDAIToastedKeySet containsObject:msgKey]) {
-            [gDAIToastedKeySet addObject:msgKey];
-            shouldToast = YES;
-        }
 
-        // Persist archive (up to 100 entries, deduped by msgKey)
+        // Persist archive (up to 100 entries, deduped across allIds & msgKey)
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         NSMutableArray *list = [[ud arrayForKey:kDAIRecallArchiveKey] mutableCopy] ?: [NSMutableArray array];
         BOOL exists = NO;
         for (NSUInteger i = 0; i < list.count; i++) {
             NSDictionary *entry = list[i];
-            if ([entry isKindOfClass:[NSDictionary class]] && [entry[@"msgKey"] isEqualToString:msgKey]) {
+            if (![entry isKindOfClass:[NSDictionary class]]) continue;
+            BOOL match = [entry[@"msgKey"] isEqualToString:msgKey];
+            if (!match && [entry[@"allIds"] isKindOfClass:[NSArray class]]) {
+                for (NSString *eid in (NSArray *)entry[@"allIds"]) {
+                    if ([allIds containsObject:eid]) { match = YES; break; }
+                }
+            }
+            if (match) {
                 NSMutableDictionary *mut = [entry mutableCopy];
                 if ([entry[@"summary"] hasPrefix:@"["] && ![summary hasPrefix:@"["]) {
                     mut[@"summary"] = summary;
@@ -453,7 +518,7 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
                 break;
             }
         }
-        if (!exists) {
+        if (!exists && hasValidSnapshot) {
             NSDictionary *rec = @{
                 @"msgKey": msgKey,
                 @"allIds": allIdList ?: @[],
@@ -467,8 +532,13 @@ static void DAIRArchiveRecalledMessage(id msg, NSDictionary * _Nullable original
         }
         [ud setObject:list forKey:kDAIRecallArchiveKey];
 
+        // ONLY pop top notification if this is a BRAND-NEW live recall with valid cached content (never re-pop historical records!)
+        if (!alreadyToastedOrKnown && !exists && hasValidSnapshot) {
+            shouldToast = YES;
+        }
+
         // Persist recalled original content dictionary for post-restart retention (last 60)
-        if (DAIRContentIsValidSnapshot(snapshot)) {
+        if (hasValidSnapshot) {
             NSMutableDictionary *persisted = [[ud dictionaryForKey:kDAIRecallContentCacheKey] mutableCopy] ?: [NSMutableDictionary dictionary];
             persisted[msgKey] = DAIRSanitizeDictForPlist(snapshot);
             while (persisted.count > 60) {
@@ -536,16 +606,15 @@ static id DAI_Hook_TIMX_Content(id self, SEL _cmd) {
 
 static void DAI_Hook_TIMX_SetRecalled(id self, SEL _cmd, BOOL recalled) {
     IMP orig = gOrig_TIMX_SetRecalled;
-    if (![DAIConfig shared].recallGuardEnabled || !recalled) {
+    if (![DAIConfig shared].recallGuardEnabled || !recalled || DAIRIsMessageSentBySelf(self)) {
         if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, recalled);
         return;
     }
 
     id rawContent = DAIRReadRawContentBypassingHook(self);
     NSDictionary *snapshot = DAIRContentIsValidSnapshot(rawContent) ? (NSDictionary *)rawContent : DAIRLookupCachedContent(self);
-    DAIRArchiveRecalledMessage(self, snapshot);
-
     if (DAIRContentIsValidSnapshot(snapshot)) {
+        DAIRArchiveRecalledMessage(self, snapshot);
         if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, NO);
         return;
     }
@@ -556,7 +625,7 @@ static BOOL DAI_Hook_TIMX_Recalled(id self, SEL _cmd) {
     IMP orig = gOrig_TIMX_Recalled;
     BOOL raw = orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
 
-    if (![DAIConfig shared].recallGuardEnabled || !raw) {
+    if (![DAIConfig shared].recallGuardEnabled || !raw || DAIRIsMessageSentBySelf(self)) {
         return raw;
     }
 

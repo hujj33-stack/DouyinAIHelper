@@ -4,7 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 #ifndef DAI_VERSION
-#define DAI_VERSION "1.0.2"
+#define DAI_VERSION "1.0.3"
 #endif
 
 #ifndef DAI_BUILD_TIME

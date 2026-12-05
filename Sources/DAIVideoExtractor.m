@@ -1,5 +1,6 @@
 #import "DAIVideoExtractor.h"
 #import <objc/runtime.h>
+#import <string.h>
 
 @implementation DAIVideoContext
 
@@ -420,6 +421,82 @@ static NSString *DAIExtractURLFromURLModel(id urlModel) {
     [log appendFormat:@"文案: %@\n", ctx.descText ?: @"(无)"];
     [log appendFormat:@"视频流 URL: %@\n", ctx.videoURLString.length > 0 ? @"已获取" : @"(未获取，将使用截图模式)"];
     [log appendFormat:@"截图大小: %.1f KB\n", ctx.screenshotJPEG.length / 1024.0];
+
+    // Read-only IESLive / HTSLive bucketed runtime probe (for accurate live-room feature development)
+    [log appendString:@"\n=== 直播间 IESLive 40.6.0 分组探测 ===\n"];
+    unsigned int totalCls = 0;
+    Class *allCls = objc_copyClassList(&totalCls);
+    if (allCls) {
+        NSArray<NSDictionary *> *buckets = @[
+            @{@"name": @"1.送礼面板/发送", @"kws": @[@"GiftPanel", @"SendGift", @"GiftSend", @"GiftStore", @"GiftModule"], @"max": @10},
+            @{@"name": @"2.钱包/钻石余额", @"kws": @[@"Wallet", @"Diamond"], @"max": @8},
+            @{@"name": @"3.消息分发器",    @"kws": @[@"MessageDispatcher", @"MessageCenter", @"RoomMessage"], @"max": @8},
+            @{@"name": @"4.礼物/进场/等级模型", @"kws": @[@"HTSLiveGiftMessage", @"HTSLiveMemberMessage", @"HTSLivePayGrade", @"HTSLiveUser", @"GiftStruct", @"HTSLiveGiftStruct", @"HTSLiveRoomUserSeqMessage"], @"max": @10},
+            @{@"name": @"5.特效/连击条",   @"kws": @[@"GiftTray", @"GiftEffect", @"GiftAnimation", @"GiftCombo"], @"max": @8},
+            @{@"name": @"6.在线观众榜",    @"kws": @[@"AudienceList", @"OnlineRank", @"RankList", @"RoomTop"], @"max": @8}
+        ];
+        NSArray<NSString *> *methodHints = @[
+            @"send", @"gift", @"diamond", @"balance", @"wallet", @"dispatch",
+            @"receive", @"handle", @"message", @"rank", @"audience", @"grade",
+            @"level", @"enter", @"play", @"effect", @"tray", @"combo", @"money", @"user"
+        ];
+        NSMutableArray<NSMutableArray<NSString *> *> *foundBuckets = [NSMutableArray array];
+        for (NSUInteger b = 0; b < buckets.count; b++) [foundBuckets addObject:[NSMutableArray array]];
+
+        for (unsigned int i = 0; i < totalCls; i++) {
+            const char *nm = class_getName(allCls[i]);
+            if (!nm) continue;
+            if (strncmp(nm, "IESLive", 7) != 0 && strncmp(nm, "HTSLive", 7) != 0) continue;
+            NSString *cn = [NSString stringWithUTF8String:nm];
+            for (NSUInteger b = 0; b < buckets.count; b++) {
+                NSArray<NSString *> *kws = buckets[b][@"kws"];
+                BOOL hit = NO;
+                for (NSString *kw in kws) {
+                    if ([cn containsString:kw]) { hit = YES; break; }
+                }
+                if (hit) {
+                    [foundBuckets[b] addObject:cn];
+                    break;
+                }
+            }
+        }
+        free(allCls);
+
+        for (NSUInteger b = 0; b < buckets.count; b++) {
+            NSMutableArray<NSString *> *arr = foundBuckets[b];
+            [arr sortUsingComparator:^NSComparisonResult(NSString *a, NSString *bStr) {
+                if (a.length != bStr.length) return a.length < bStr.length ? NSOrderedAscending : NSOrderedDescending;
+                return [a compare:bStr];
+            }];
+            NSUInteger cap = [buckets[b][@"max"] unsignedIntegerValue];
+            [log appendFormat:@"\n[%@] 共 %lu 个（取最短前 %lu 个）:\n", buckets[b][@"name"], (unsigned long)arr.count, (unsigned long)MIN(cap, arr.count)];
+            for (NSUInteger idx = 0; idx < MIN(cap, arr.count); idx++) {
+                NSString *cn = arr[idx];
+                Class c = NSClassFromString(cn);
+                if (!c) continue;
+                NSMutableArray<NSString *> *sels = [NSMutableArray array];
+                unsigned int mc = 0;
+                Method *ml = class_copyMethodList(c, &mc);
+                for (unsigned int j = 0; j < mc && sels.count < 6; j++) {
+                    NSString *sn = NSStringFromSelector(method_getName(ml[j]));
+                    NSString *low = sn.lowercaseString;
+                    for (NSString *mh in methodHints) {
+                        if ([low containsString:mh]) {
+                            const char *enc = method_getTypeEncoding(ml[j]);
+                            [sels addObject:[NSString stringWithFormat:@"%@ [%s]", sn, enc ?: "?"]];
+                            break;
+                        }
+                    }
+                }
+                if (ml) free(ml);
+                if (sels.count > 0) {
+                    [log appendFormat:@"• %@\n  %@\n", cn, [sels componentsJoinedByString:@"\n  "]];
+                } else {
+                    [log appendFormat:@"• %@\n", cn];
+                }
+            }
+        }
+    }
 
     return log;
 }
