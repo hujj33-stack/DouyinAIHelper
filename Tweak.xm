@@ -13,6 +13,7 @@
 #import "DAIConfirmGuard.h"
 #import "DAIAutoSpark.h"
 #import "DAIVoiceForwarder.h"
+#import "DAIVideoMetaLabel.h"
 
 %ctor {
     @autoreleasepool {
@@ -26,6 +27,7 @@
             [DAILiveLocalGift installIfEnabled];
             [DAIConfirmGuard installIfNeeded];
             [DAIVoiceForwarder installIfNeeded];
+            [DAIVideoMetaLabel install];
         });
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
