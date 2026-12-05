@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (void)installIfEnabled;
 + (BOOL)isCurrentlyActive;
++ (BOOL)isWealthLevelActive;
 + (NSString *)summaryTextForCurrentConfig;
 + (NSUInteger)capturedRareGiftCount;
 + (long long)currentSessionContribution;

@@ -16,6 +16,7 @@ static NSString * const kDAIWorkParserApiKeyKey      = @"dai_v102_work_parser_ap
 static NSString * const kDAILiveGiftEnabledKey       = @"dai_v103_live_gift_enabled";
 static NSString * const kDAILiveGiftConfiguredDiaKey = @"dai_v103_live_gift_cfg_diamonds";
 static NSString * const kDAILiveGiftCurrentDiaKey    = @"dai_v103_live_gift_cur_diamonds";
+static NSString * const kDAILiveGiftWealthLevelEnabledKey = @"dai_v103_live_gift_wealth_level_enabled";
 static NSString * const kDAILiveGiftWealthLevelKey   = @"dai_v103_live_gift_wealth_level";
 static NSString * const kDAILiveGiftSyncRankKey      = @"dai_v103_live_gift_sync_rank";
 static NSString * const kDAILiveGiftEnterBannerKey   = @"dai_v103_live_gift_enter_banner";
@@ -280,6 +281,13 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setLiveLocalDiamondCurrent:(long long)v {
     [[self defaults] setInteger:(NSInteger)MAX(0, MIN(999999999LL, v)) forKey:kDAILiveGiftCurrentDiaKey];
+}
+
+- (BOOL)liveLocalWealthLevelEnabled {
+    return [[self defaults] boolForKey:kDAILiveGiftWealthLevelEnabledKey];
+}
+- (void)setLiveLocalWealthLevelEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAILiveGiftWealthLevelEnabledKey];
 }
 
 - (NSInteger)liveLocalWealthLevel {

@@ -28,9 +28,12 @@ static NSString *gLastDispatchedGiftSummary = nil;
 static NSString *gAnimRouterMethodsSummary = nil;
 static const char kDAIAssocIsOurFakeMsgKey = 0;
 static __thread BOOL gDAILGInGradeIconHook = NO;
+static __thread BOOL tDAILGInJSONHook = NO;
 static NSString *gCachedMyUID = nil;
 static NSString *gCachedMySecUID = nil;
+static NSString *gCachedMyNick = nil;
 static NSTimeInterval gCachedMyUIDTime = 0;
+static NSUInteger gJSONSelfPatchedCount = 0;
 
 static NSMutableDictionary<NSString *, id> *gGiftStructByID = nil;
 static NSMutableArray<NSDictionary *> *gCapturedRareGiftMeta = nil;
@@ -309,9 +312,11 @@ static NSString *DAILGCachedMyUID(void) {
     id me = DAILGRealLoginUser();
     NSString *uid = DAILGStr(DAILGKVC(me, @"userID"));
     NSString *sec = DAILGStr(DAILGKVC(me, @"secUserID"));
+    NSString *nick = DAILGStr(DAILGKVC(me, @"nickname"));
     if (uid.length > 0) {
         gCachedMyUID = uid;
         if (sec.length > 0) gCachedMySecUID = sec;
+        if (nick.length > 0) gCachedMyNick = nick;
         gCachedMyUIDTime = now;
     }
     return gCachedMyUID ?: @"";
@@ -372,6 +377,139 @@ static id DAILGBuildCleanCustomPayGradeFromBase(id _Nullable basePG) {
         DAILGSafeSet(pg, @"gradeDescribe", [NSString stringWithFormat:@"%ld级", (long)lv]);
     }
     return pg;
+}
+
+/// Exact verified beta9 JSON patcher (strictly gated by liveLocalWealthLevelEnabled switch!)
+static BOOL DAILGPatchLiveJSONObject(id obj,
+                                     NSString *myUID,
+                                     NSString *mySecUID,
+                                     NSString *myNick,
+                                     NSInteger lv,
+                                     BOOL inSelfContext,
+                                     NSInteger depth) {
+    if (!obj || depth > 10) return NO;
+    BOOL patchedAny = NO;
+
+    if ([obj isKindOfClass:[NSMutableArray class]]) {
+        NSMutableArray *arr = (NSMutableArray *)obj;
+        for (NSUInteger i = 0; i < arr.count; i++) {
+            id item = arr[i];
+            if ([item isKindOfClass:[NSString class]]) {
+                if (inSelfContext) {
+                    NSString *s = (NSString *)item;
+                    if ([s containsString:@"grade_level"] || [s containsString:@"user_grade"] || [s containsString:@"pay_grade"]) {
+                        NSString *rewritten = DAILGRewriteGradeURLString(s, lv);
+                        if (![rewritten isEqualToString:s]) {
+                            arr[i] = rewritten;
+                            patchedAny = YES;
+                        }
+                    }
+                }
+            } else if ([item isKindOfClass:[NSMutableDictionary class]] || [item isKindOfClass:[NSMutableArray class]]) {
+                if (DAILGPatchLiveJSONObject(item, myUID, mySecUID, myNick, lv, inSelfContext, depth + 1)) {
+                    patchedAny = YES;
+                }
+            }
+        }
+        return patchedAny;
+    }
+
+    if (![obj isKindOfClass:[NSMutableDictionary class]]) return NO;
+    NSMutableDictionary *dict = (NSMutableDictionary *)obj;
+
+    BOOL isUserLikeDict = (dict[@"pay_grade"] != nil || dict[@"badge_image_list"] != nil || dict[@"badge_image_list_v2"] != nil ||
+                           dict[@"public_area_badge_info"] != nil || dict[@"nickname"] != nil || dict[@"sec_uid"] != nil);
+    BOOL nextSelfCtx = inSelfContext;
+    if (isUserLikeDict) {
+        BOOL hasOtherId = NO;
+        BOOL matchedSelf = NO;
+        for (NSString *ik in @[@"id", @"id_str", @"user_id", @"user_id_str", @"uid"]) {
+            NSString *v = DAILGStr(dict[ik]);
+            if (v.length > 0 && ![v isEqualToString:@"0"]) {
+                if (myUID.length > 0 && [v isEqualToString:myUID]) { matchedSelf = YES; break; }
+                hasOtherId = YES;
+            }
+        }
+        if (!matchedSelf && mySecUID.length > 0) {
+            NSString *sv = DAILGStr(dict[@"sec_uid"]);
+            if (sv.length > 0) {
+                if ([sv isEqualToString:mySecUID]) matchedSelf = YES;
+                else hasOtherId = YES;
+            }
+        }
+        if (!matchedSelf && !hasOtherId && myNick.length > 0) {
+            NSString *nv = DAILGStr(dict[@"nickname"]);
+            if (nv.length > 0 && [nv isEqualToString:myNick]) matchedSelf = YES;
+        }
+        if (matchedSelf) {
+            nextSelfCtx = YES;
+        } else if (hasOtherId) {
+            nextSelfCtx = NO;
+        }
+    }
+
+    if (!nextSelfCtx && depth <= 2 &&
+        dict[@"msg_id"] == nil && dict[@"content"] == nil &&
+        (dict[@"honor_level"] != nil || dict[@"current_level"] != nil || dict[@"upgrade_need_consume"] != nil ||
+         dict[@"this_grade_min_diamond"] != nil || dict[@"grade_describe"] != nil)) {
+        nextSelfCtx = YES;
+    }
+
+    if (nextSelfCtx) {
+        BOOL looksLikeGradeObj = (dict[@"grade_describe"] != nil || dict[@"new_im_icon_with_level"] != nil ||
+                                  dict[@"im_icon_with_level"] != nil || dict[@"this_grade_min_diamond"] != nil ||
+                                  dict[@"upgrade_need_consume"] != nil || dict[@"grade_banner"] != nil ||
+                                  dict[@"next_diamond"] != nil || dict[@"honor_level"] != nil ||
+                                  dict[@"current_level"] != nil || dict[@"grade_level"] != nil);
+        if (looksLikeGradeObj) {
+            long long scoreVal = MAX(100000LL, (long long)lv * 100000LL);
+            if ([dict[@"level"] isKindOfClass:[NSNumber class]]) dict[@"level"] = @(lv);
+            if ([dict[@"grade_level"] isKindOfClass:[NSNumber class]]) dict[@"grade_level"] = @(lv);
+            if ([dict[@"current_level"] isKindOfClass:[NSNumber class]]) dict[@"current_level"] = @(lv);
+            if ([dict[@"honor_level"] isKindOfClass:[NSNumber class]]) dict[@"honor_level"] = @(lv);
+            if ([dict[@"score"] isKindOfClass:[NSNumber class]]) dict[@"score"] = @(scoreVal);
+            if ([dict[@"total_diamond_count"] isKindOfClass:[NSNumber class]]) dict[@"total_diamond_count"] = @(scoreVal);
+            if ([dict[@"this_grade_min_diamond"] isKindOfClass:[NSNumber class]]) dict[@"this_grade_min_diamond"] = @(MAX(0LL, (long long)(lv - 1) * 100000LL));
+            if ([dict[@"this_grade_max_diamond"] isKindOfClass:[NSNumber class]]) dict[@"this_grade_max_diamond"] = @((long long)(lv + 1) * 100000LL);
+            if ([dict[@"next_diamond"] isKindOfClass:[NSNumber class]]) dict[@"next_diamond"] = @((long long)(lv + 1) * 100000LL);
+            if ([dict[@"grade_describe"] isKindOfClass:[NSString class]]) dict[@"grade_describe"] = [NSString stringWithFormat:@"%ld级", (long)lv];
+            if ([dict[@"name"] isKindOfClass:[NSString class]] && [(NSString *)dict[@"name"] containsString:@"Lv"]) {
+                dict[@"name"] = [NSString stringWithFormat:@"Lv.%ld", (long)lv];
+            }
+            patchedAny = YES;
+        }
+
+        NSString *uriStr = DAILGStr(dict[@"uri"]);
+        BOOL isGradeImgDict = ((dict[@"image_type"] != nil && DAILGLong(dict[@"image_type"]) == 1) ||
+                               [uriStr containsString:@"grade_level"] || [uriStr containsString:@"user_grade"]);
+        if (isGradeImgDict && [dict[@"content"] isKindOfClass:[NSMutableDictionary class]]) {
+            NSMutableDictionary *cd = dict[@"content"];
+            if ([cd[@"level"] isKindOfClass:[NSNumber class]]) cd[@"level"] = @(lv);
+            if ([cd[@"name"] isKindOfClass:[NSString class]]) cd[@"name"] = [NSString stringWithFormat:@"%ld", (long)lv];
+            if ([cd[@"alternative_text"] isKindOfClass:[NSString class]]) cd[@"alternative_text"] = [NSString stringWithFormat:@"荣誉等级%ld级", (long)lv];
+            patchedAny = YES;
+        }
+    }
+
+    NSArray *keys = [dict allKeys];
+    for (id k in keys) {
+        id v = dict[k];
+        if ([v isKindOfClass:[NSMutableDictionary class]] || [v isKindOfClass:[NSMutableArray class]]) {
+            if (DAILGPatchLiveJSONObject(v, myUID, mySecUID, myNick, lv, nextSelfCtx, depth + 1)) {
+                patchedAny = YES;
+            }
+        } else if (nextSelfCtx && [v isKindOfClass:[NSString class]]) {
+            NSString *sv = (NSString *)v;
+            if ([sv containsString:@"grade_level"] || [sv containsString:@"user_grade"] || [sv containsString:@"pay_grade"]) {
+                NSString *rw = DAILGRewriteGradeURLString(sv, lv);
+                if (![rw isEqualToString:sv]) {
+                    dict[k] = rw;
+                    patchedAny = YES;
+                }
+            }
+        }
+    }
+    return patchedAny;
 }
 
 static id DAILGBuildFakeHTSLiveUserAvoidingSelfDedupe(BOOL avoidSelfDedupe) {
@@ -1034,8 +1172,8 @@ static void DAILGInstallVerifiedHooks(void) {
         }
     }
 
-    // 7. Verified Gift-Panel Diamond-Bar Native Wealth Level (HTSLiveUser.payGrade + HTSLivePayGradeResponse_Data + IESLiveAioLinkPayGradeInfo)
-    // Strictly ZERO badgeImageList / publicAreaBadgeInfo / NSJSONSerialization / screenChatType hooks -> 100% clean comments!
+    // 7. Verified Gift-Panel Diamond-Bar Native Wealth Level (GATED strictly by liveLocalWealthLevelEnabled switch!)
+    // When switch is OFF -> 100% pass-through (zero interference with live comments); when ON -> exact beta9 diamond-bar Lv.XX display!
     Class liveUserCls = NSClassFromString(@"HTSLiveUser");
     if (liveUserCls) {
         id dummyUser = nil;
@@ -1050,7 +1188,7 @@ static void DAILGInstallVerifiedHooks(void) {
         if (mHasPG) {
             __block IMP origHasPG = method_getImplementation(mHasPG);
             IMP replHasPG = imp_implementationWithBlock(^BOOL(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInGradeIconHook && DAILGIsSelfLiveUser(selfObj)) return YES;
+                if ([DAILiveLocalGift isWealthLevelActive] && !gDAILGInGradeIconHook && DAILGIsSelfLiveUser(selfObj)) return YES;
                 return origHasPG ? ((BOOL (*)(id, SEL))origHasPG)(selfObj, sHasPG) : NO;
             });
             IMP actual = DAISafeSwizzle(liveUserCls, sHasPG, NO, 'B', "", replHasPG);
@@ -1063,7 +1201,7 @@ static void DAILGInstallVerifiedHooks(void) {
             __block IMP origPG = method_getImplementation(mPG);
             IMP replPG = imp_implementationWithBlock(^id(id selfObj) {
                 id raw = origPG ? ((id (*)(id, SEL))origPG)(selfObj, sPG) : nil;
-                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInGradeIconHook && DAILGIsSelfLiveUser(selfObj)) {
+                if ([DAILiveLocalGift isWealthLevelActive] && !gDAILGInGradeIconHook && DAILGIsSelfLiveUser(selfObj)) {
                     gDAILGInGradeIconHook = YES;
                     id patched = DAILGBuildCleanCustomPayGradeFromBase(raw);
                     gDAILGInGradeIconHook = NO;
@@ -1080,7 +1218,7 @@ static void DAILGInstallVerifiedHooks(void) {
         if (mLv) {
             __block IMP origLv = method_getImplementation(mLv);
             IMP replLv = imp_implementationWithBlock(^int(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive] && DAILGIsSelfLiveUser(selfObj)) {
+                if ([DAILiveLocalGift isWealthLevelActive] && DAILGIsSelfLiveUser(selfObj)) {
                     return (int)[DAIConfig shared].liveLocalWealthLevel;
                 }
                 return origLv ? ((int (*)(id, SEL))origLv)(selfObj, sLv) : 0;
@@ -1105,7 +1243,7 @@ static void DAILGInstallVerifiedHooks(void) {
         if (mRLv) {
             __block IMP origRLv = method_getImplementation(mRLv);
             IMP replRLv = imp_implementationWithBlock(^long long(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive]) return (long long)[DAIConfig shared].liveLocalWealthLevel;
+                if ([DAILiveLocalGift isWealthLevelActive]) return (long long)[DAIConfig shared].liveLocalWealthLevel;
                 return origRLv ? ((long long (*)(id, SEL))origRLv)(selfObj, sRLv) : 0;
             });
             IMP actual = DAISafeSwizzle(pgRespCls, sRLv, NO, 'q', "", replRLv);
@@ -1117,7 +1255,7 @@ static void DAILGInstallVerifiedHooks(void) {
         if (mRScore) {
             __block IMP origRS = method_getImplementation(mRScore);
             IMP replRS = imp_implementationWithBlock(^long long(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive]) return MAX(100000LL, (long long)[DAIConfig shared].liveLocalWealthLevel * 100000LL);
+                if ([DAILiveLocalGift isWealthLevelActive]) return MAX(100000LL, (long long)[DAIConfig shared].liveLocalWealthLevel * 100000LL);
                 return origRS ? ((long long (*)(id, SEL))origRS)(selfObj, sRScore) : 0;
             });
             IMP actual = DAISafeSwizzle(pgRespCls, sRScore, NO, 'q', "", replRS);
@@ -1129,7 +1267,7 @@ static void DAILGInstallVerifiedHooks(void) {
         if (mRDesc) {
             __block IMP origRD = method_getImplementation(mRDesc);
             IMP replRD = imp_implementationWithBlock(^id(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive]) return [NSString stringWithFormat:@"%ld级", (long)[DAIConfig shared].liveLocalWealthLevel];
+                if ([DAILiveLocalGift isWealthLevelActive]) return [NSString stringWithFormat:@"%ld级", (long)[DAIConfig shared].liveLocalWealthLevel];
                 return origRD ? ((id (*)(id, SEL))origRD)(selfObj, sRDesc) : @"";
             });
             IMP actual = DAISafeSwizzle(pgRespCls, sRDesc, NO, '@', "", replRD);
@@ -1142,7 +1280,7 @@ static void DAILGInstallVerifiedHooks(void) {
             if (!mH) continue;
             __block IMP origH = method_getImplementation(mH);
             IMP replH = imp_implementationWithBlock(^BOOL(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive]) return YES;
+                if ([DAILiveLocalGift isWealthLevelActive]) return YES;
                 return origH ? ((BOOL (*)(id, SEL))origH)(selfObj, sH) : NO;
             });
             IMP actual = DAISafeSwizzle(pgRespCls, sH, NO, 'B', "", replH);
@@ -1156,7 +1294,7 @@ static void DAILGInstallVerifiedHooks(void) {
             __block IMP origI = method_getImplementation(mI);
             IMP replI = imp_implementationWithBlock(^id(id selfObj) {
                 id raw = origI ? ((id (*)(id, SEL))origI)(selfObj, sI) : nil;
-                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInGradeIconHook) {
+                if ([DAILiveLocalGift isWealthLevelActive] && !gDAILGInGradeIconHook) {
                     gDAILGInGradeIconHook = YES;
                     NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
                     id outImg = nil;
@@ -1183,7 +1321,7 @@ static void DAILGInstallVerifiedHooks(void) {
         if (mL) {
             __block IMP origL = method_getImplementation(mL);
             IMP replL = imp_implementationWithBlock(^long long(id selfObj) {
-                if ([DAILiveLocalGift isCurrentlyActive]) return (long long)[DAIConfig shared].liveLocalWealthLevel;
+                if ([DAILiveLocalGift isWealthLevelActive]) return (long long)[DAIConfig shared].liveLocalWealthLevel;
                 return origL ? ((long long (*)(id, SEL))origL)(selfObj, sL) : 0;
             });
             IMP actual = DAISafeSwizzle(aioPgCls, sL, NO, 'q', "", replL);
@@ -1197,7 +1335,7 @@ static void DAILGInstallVerifiedHooks(void) {
             __block IMP origIc = method_getImplementation(mIc);
             IMP replIc = imp_implementationWithBlock(^id(id selfObj) {
                 id raw = origIc ? ((id (*)(id, SEL))origIc)(selfObj, sIc) : nil;
-                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInGradeIconHook) {
+                if ([DAILiveLocalGift isWealthLevelActive] && !gDAILGInGradeIconHook) {
                     gDAILGInGradeIconHook = YES;
                     NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
                     id outObj = raw;
@@ -1216,6 +1354,45 @@ static void DAILGInstallVerifiedHooks(void) {
             IMP actual = DAISafeSwizzle(aioPgCls, sIc, NO, '@', "", replIc);
             if (actual) { origIc = actual; DAILGLogHook(@"IESLiveAioLinkPayGradeInfo", icKey, YES, DAILGMethodDesc(aioPgCls, sIc)); }
             else { imp_removeBlock(replIc); }
+        }
+    }
+
+    // 7b. Verified beta9 NSJSONSerialization Hook (ONLY active when liveLocalWealthLevelEnabled == YES; 0ms pass-through when OFF!)
+    Class jsonCls = [NSJSONSerialization class];
+    if (jsonCls) {
+        SEL sJson = @selector(JSONObjectWithData:options:error:);
+        Method mJson = class_getClassMethod(jsonCls, sJson);
+        if (mJson) {
+            __block IMP origJson = method_getImplementation(mJson);
+            IMP replJson = imp_implementationWithBlock(^id(id selfCls, NSData *data, NSJSONReadingOptions opts, NSError **err) {
+                if (!tDAILGInJSONHook && [DAILiveLocalGift isWealthLevelActive] && [data isKindOfClass:[NSData class]]) {
+                    const void *bytes = data.bytes;
+                    NSUInteger len = data.length;
+                    BOOL mightHaveGrade = (bytes && len >= 16 && len <= 4 * 1024 * 1024 &&
+                                           (memmem(bytes, len, "pay_grade", 9) != NULL ||
+                                            memmem(bytes, len, "grade_level", 11) != NULL ||
+                                            memmem(bytes, len, "honor_level", 11) != NULL ||
+                                            memmem(bytes, len, "badge_image_list", 16) != NULL ||
+                                            memmem(bytes, len, "public_area_badge", 17) != NULL));
+                    if (mightHaveGrade) {
+                        tDAILGInJSONHook = YES;
+                        id parsed = origJson ? ((id (*)(id, SEL, NSData *, NSJSONReadingOptions, NSError **))origJson)(selfCls, sJson, data, opts | NSJSONReadingMutableContainers, err) : nil;
+                        if (parsed) {
+                            NSString *myUID = DAILGCachedMyUID();
+                            NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
+                            if (DAILGPatchLiveJSONObject(parsed, myUID, gCachedMySecUID ?: @"", gCachedMyNick ?: @"", lv, NO, 0)) {
+                                gJSONSelfPatchedCount++;
+                            }
+                        }
+                        tDAILGInJSONHook = NO;
+                        return parsed;
+                    }
+                }
+                return origJson ? ((id (*)(id, SEL, NSData *, NSJSONReadingOptions, NSError **))origJson)(selfCls, sJson, data, opts, err) : nil;
+            });
+            IMP actual = DAISafeSwizzle(jsonCls, sJson, YES, '@', "@qp", replJson);
+            if (actual) { origJson = actual; DAILGLogHook(@"NSJSONSerialization", @"JSONObjectWithData:options:error:", YES, @"(等级开关控流)"); }
+            else { imp_removeBlock(replJson); }
         }
     }
 
@@ -1411,7 +1588,7 @@ static void DAILGInstallVerifiedHooks(void) {
 
     NSArray<NSString *> *pills = @[
         cfg.liveLocalGiftEnabled ? @"● 已开启 · 零扣钻" : @"○ 未开启",
-        [NSString stringWithFormat:@"Lv.%ld", (long)cfg.liveLocalWealthLevel],
+        cfg.liveLocalWealthLevelEnabled ? [NSString stringWithFormat:@"Lv.%ld 已开", (long)cfg.liveLocalWealthLevel] : @"等级关闭(可发言)",
         cfg.liveLocalSyncRankEnabled ? @"榜一同步" : @"榜一关闭"
     ];
     CGFloat px = 14.0;
@@ -1476,8 +1653,10 @@ static void DAILGInstallVerifiedHooks(void) {
         cfg.liveLocalDiamondCurrent = 9999999LL;
     } else if (sender.tag == 102) {
         cfg.liveLocalWealthLevel = 68;
+        cfg.liveLocalWealthLevelEnabled = YES;
     } else if (sender.tag == 103) {
         cfg.liveLocalWealthLevel = 75;
+        cfg.liveLocalWealthLevelEnabled = YES;
     }
     [self refreshHeroCard];
     [self.tableView reloadData];
@@ -1511,13 +1690,13 @@ static void DAILGInstallVerifiedHooks(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"开启后在抖音原生礼物面板点嘉年华等任意礼物即可在本机播放官方全屏特效与连击条，并同步显示礼物栏虚拟钻石与财富等级；底层硬锁阻断真实送礼请求，绝不扣真钻，也不干扰正常公屏聊天。";
+    if (section == 0) return @"开启「本地刷礼物」即可在原生礼物面板零扣真钻播放官方全屏特效与连击条；「自定义财富等级」为独立开关：打开后礼物栏钻石旁稳显 Lv.XX（可能影响本机公屏发评论显示），需要发言时随时关闭此开关即可。";
     if (section == 1) return @"重置后将清空当前直播间累计本地贡献，并将虚拟余额恢复为设定值。";
     return nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 4;
+    if (section == 0) return 5;
     if (section == 1) return 2;
     return 1;
 }
@@ -1547,12 +1726,23 @@ static void DAILGInstallVerifiedHooks(void) {
             return c;
         }
         if (indexPath.row == 2) {
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            c.selectionStyle = UITableViewCellSelectionStyleNone;
+            c.textLabel.text = @"自定义财富等级开关";
+            c.textLabel.textColor = [DAITheme primaryText];
+            c.detailTextLabel.text = @"开：礼物栏稳显等级 · 关：正常公屏发评论";
+            c.detailTextLabel.textColor = cfg.liveLocalWealthLevelEnabled ? [DAITheme amberLightText] : [DAITheme secondaryText];
+            c.imageView.image = [DAITheme amberSymbol:@"crown.fill" tint:[UIColor colorWithRed:0.68 green:0.56 blue:0.98 alpha:1.0]];
+            c.accessoryView = [DAITheme amberSwitchOn:cfg.liveLocalWealthLevelEnabled target:self action:@selector(toggleWealthLevel:)];
+            return c;
+        }
+        if (indexPath.row == 3) {
             UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-            c.textLabel.text = @"礼物栏财富等级";
+            c.textLabel.text = @"设置财富等级数值";
             c.textLabel.textColor = [DAITheme primaryText];
             c.detailTextLabel.text = [NSString stringWithFormat:@"Lv.%ld", (long)cfg.liveLocalWealthLevel];
             c.detailTextLabel.textColor = [UIColor colorWithRed:0.68 green:0.56 blue:0.98 alpha:1.0];
-            c.imageView.image = [DAITheme amberSymbol:@"crown.fill" tint:[UIColor colorWithRed:0.68 green:0.56 blue:0.98 alpha:1.0]];
+            c.imageView.image = [DAITheme amberSymbol:@"slider.horizontal.3" tint:[UIColor colorWithRed:0.68 green:0.56 blue:0.98 alpha:1.0]];
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return c;
         }
@@ -1617,6 +1807,13 @@ static void DAILGInstallVerifiedHooks(void) {
     [self refreshHeroCard];
 }
 
+- (void)toggleWealthLevel:(UISwitch *)sw {
+    [DAIConfig shared].liveLocalWealthLevelEnabled = sw.on;
+    [self refreshHeroCard];
+    [self.tableView reloadData];
+    DAILGShowLiveToast(sw.on ? @"👑 自定义财富等级已开启（切进直播间或重开礼物栏生效）" : @"💬 已关闭自定义等级，公屏发评论恢复正常");
+}
+
 - (void)toggleRank:(UISwitch *)sw { [DAIConfig shared].liveLocalSyncRankEnabled = sw.on; [self refreshHeroCard]; }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1641,8 +1838,8 @@ static void DAILGInstallVerifiedHooks(void) {
         return;
     }
 
-    if (indexPath.section == 0 && indexPath.row == 2) {
-        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"礼物栏财富等级" message:@"输入礼物栏钻石旁显示的财富等级（1 ~ 75）" preferredStyle:UIAlertControllerStyleAlert];
+    if (indexPath.section == 0 && indexPath.row == 3) {
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"设置财富等级数值" message:@"输入礼物栏钻石旁显示的财富等级（1 ~ 75）" preferredStyle:UIAlertControllerStyleAlert];
         [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
             tf.keyboardType = UIKeyboardTypeNumberPad;
             tf.text = [NSString stringWithFormat:@"%ld", (long)cfg.liveLocalWealthLevel];
@@ -1700,11 +1897,17 @@ static void DAILGInstallVerifiedHooks(void) {
     return [DAIConfig shared].liveLocalGiftEnabled && [DAIConfig shared].hasAcceptedLiveGiftDisclaimer;
 }
 
++ (BOOL)isWealthLevelActive {
+    return [self isCurrentlyActive] && [DAIConfig shared].liveLocalWealthLevelEnabled;
+}
+
 + (NSString *)summaryTextForCurrentConfig {
     if (![self isCurrentlyActive]) return @"零扣真钻 · 官方全屏特效 / 礼物栏等级 / 稀有库";
-    return [NSString stringWithFormat:@"已开启 · %@钻 · Lv.%ld",
-            DAILGFormatCommas([DAIConfig shared].liveLocalDiamondCurrent),
-            (long)[DAIConfig shared].liveLocalWealthLevel];
+    NSString *lvPart = [DAIConfig shared].liveLocalWealthLevelEnabled
+        ? [NSString stringWithFormat:@"Lv.%ld", (long)[DAIConfig shared].liveLocalWealthLevel]
+        : @"正常发言";
+    return [NSString stringWithFormat:@"已开启 · %@钻 · %@",
+            DAILGFormatCommas([DAIConfig shared].liveLocalDiamondCurrent), lvPart];
 }
 
 + (NSUInteger)capturedRareGiftCount {
@@ -1735,7 +1938,10 @@ static void DAILGInstallVerifiedHooks(void) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"虎渐渐抖音助手 v%@ · 直播本地刷礼自检\n", [DAIConfig pluginVersion]];
     [out appendString:@"====================================\n"];
-    [out appendFormat:@"开关状态：%@\n", [self isCurrentlyActive] ? @"已开启（真实扣钻已硬锁拦截 · 零干扰聊天）" : @"未开启"];
+    [out appendFormat:@"开关状态：%@ · 自定义等级：%@ (JSON改写:%lu)\n",
+     [self isCurrentlyActive] ? @"已开启（零扣真钻硬锁）" : @"未开启",
+     [self isWealthLevelActive] ? [NSString stringWithFormat:@"已开 Lv.%ld", (long)[DAIConfig shared].liveLocalWealthLevel] : @"已关闭(正常发言)",
+     (unsigned long)gJSONSelfPatchedCount];
     [out appendFormat:@"直播间分发器：%@\n", gActiveLiveDispatcher ? NSStringFromClass([gActiveLiveDispatcher class]) : @"尚未进入直播间"];
     [out appendFormat:@"本场累计贡献：%lld 钻 · 本地送出 %lu 次\n", [self currentSessionContribution], (unsigned long)gLocalGiftsSentCount];
     [out appendFormat:@"硬锁阻断真实送礼：%lu 次 · 捕获稀有礼物：%lu 个\n", (unsigned long)gRealBillingBlockedCount, (unsigned long)[self capturedRareGiftCount]];

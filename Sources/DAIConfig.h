@@ -96,6 +96,7 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL liveLocalGiftEnabled;
 @property (nonatomic, assign) long long liveLocalDiamondConfigured;
 @property (nonatomic, assign) long long liveLocalDiamondCurrent;
+@property (nonatomic, assign) BOOL liveLocalWealthLevelEnabled;
 @property (nonatomic, assign) NSInteger liveLocalWealthLevel; // 1 ~ 75
 @property (nonatomic, assign) BOOL liveLocalSyncRankEnabled;
 @property (nonatomic, assign) BOOL liveLocalEnterBannerEnabled;
