@@ -9,6 +9,7 @@
 #import "DAIPlaybackEnhance.h"
 #import "DAIRecallGuard.h"
 #import "DAILongPressInjector.h"
+#import "DAILiveLocalGift.h"
 
 @interface DAIGestureBridge : NSObject
 + (instancetype)shared;
@@ -56,6 +57,7 @@
             [DAIPlaybackEnhance install];
             [DAIRecallGuard installIfEnabled];
             [DAILongPressInjector install];
+            [DAILiveLocalGift installIfEnabled];
         });
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification

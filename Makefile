@@ -27,7 +27,8 @@ HuJianJianDouyinHelper_FILES = Tweak.xm \
 	Sources/DAIRecallGuard.m \
 	Sources/DAIMediaSaver.m \
 	Sources/DAIWorkInspector.m \
-	Sources/DAILongPressInjector.m
+	Sources/DAILongPressInjector.m \
+	Sources/DAILiveLocalGift.m
 
 HuJianJianDouyinHelper_CFLAGS = -fobjc-arc -ISources -Wno-deprecated-declarations \
 	-DDAI_VERSION=\"$(DAI_VERSION)\" \
