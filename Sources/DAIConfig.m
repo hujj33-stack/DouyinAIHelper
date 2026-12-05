@@ -31,6 +31,9 @@ static NSString * const kDAIAutoSparkStartMinKey     = @"dai_v104_auto_spark_sta
 static NSString * const kDAIAutoSparkEndMinKey       = @"dai_v104_auto_spark_end_min";
 static NSString * const kDAIAutoSparkShowToastKey    = @"dai_v104_auto_spark_show_toast";
 static NSString * const kDAIAutoSparkShowAllDoneKey  = @"dai_v104_auto_spark_show_all_done";
+static NSString * const kDAIVoiceForwardEnabledKey   = @"dai_v104_voice_forward_enabled";
+static NSString * const kDAIVoiceCustomDurOnKey      = @"dai_v104_voice_custom_dur_on";
+static NSString * const kDAIVoiceCustomDurSecKey     = @"dai_v104_voice_custom_dur_sec";
 static NSString * const kDAILiveGiftDisclaimerKey    = @"dai_v103_live_gift_disclaimer";
 
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
@@ -411,6 +414,30 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setAutoSparkShowAllDoneToast:(BOOL)v {
     [[self defaults] setBool:v forKey:kDAIAutoSparkShowAllDoneKey];
+}
+
+#pragma mark - v1.0.4 Voice Forward & Custom Voice Duration (语音转发与自定义时长)
+
+- (BOOL)voiceForwardEnabled {
+    return [[self defaults] boolForKey:kDAIVoiceForwardEnabledKey];
+}
+- (void)setVoiceForwardEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIVoiceForwardEnabledKey];
+}
+
+- (BOOL)voiceCustomDurationEnabled {
+    return [[self defaults] boolForKey:kDAIVoiceCustomDurOnKey];
+}
+- (void)setVoiceCustomDurationEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAIVoiceCustomDurOnKey];
+}
+
+- (NSInteger)voiceCustomDurationSeconds {
+    NSInteger s = [[self defaults] integerForKey:kDAIVoiceCustomDurSecKey];
+    return (s >= 1 && s <= 999) ? s : 60;
+}
+- (void)setVoiceCustomDurationSeconds:(NSInteger)v {
+    [[self defaults] setInteger:MAX(1, MIN(999, v)) forKey:kDAIVoiceCustomDurSecKey];
 }
 
 - (BOOL)hasAcceptedLiveGiftDisclaimer {
