@@ -1,5 +1,7 @@
 #import "DAIFloatingButton.h"
+#import "DAIFloatingButtonIcon.h"
 #import "DAIConfig.h"
+#import "DAITheme.h"
 #import "DAIVideoExtractor.h"
 #import "DAIApiClient.h"
 #import "DAIFloatingCard.h"
@@ -8,17 +10,281 @@
 #import "DAIJokerProfile.h"
 #import "DAIMediaSaver.h"
 #import "DAIWorkInspector.h"
+#import "DAILiveLocalGift.h"
+#import "DAIPlaybackEnhance.h"
+#import "DAIRecallGuard.h"
 
 static NSString * const kDAIBtnCenterXKey = @"dai_btn_center_x";
 static NSString * const kDAIBtnCenterYKey = @"dai_btn_center_y";
 
+static UIImage *DAIEmbeddedBearIconImage(void) {
+    static UIImage *cachedImg = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSData *data = [NSData dataWithBytesNoCopy:(void *)kDAIFloatingBearIconJPG
+                                            length:(NSUInteger)kDAIFloatingBearIconJPGLen
+                                      freeWhenDone:NO];
+        cachedImg = [UIImage imageWithData:data];
+    });
+    return cachedImg;
+}
+
+#pragma mark - Universal Quick-Launch Hub Overlay (全功能快捷菜单)
+
+@interface DAIQuickHubOverlayView : UIView
+@property (nonatomic, strong) UIView *backdropView;
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, copy, nullable) void (^onSelectAction)(NSString *actionKey);
+@end
+
+@implementation DAIQuickHubOverlayView
+
+static __weak DAIQuickHubOverlayView *gActiveQuickHub = nil;
+
++ (void)dismissIfVisible {
+    DAIQuickHubOverlayView *cur = gActiveQuickHub;
+    if (cur) [cur dismissAnimated];
+}
+
++ (void)presentInWindow:(UIWindow *)window onSelect:(void (^)(NSString *actionKey))onSelect {
+    if (!window) return;
+    if (gActiveQuickHub) {
+        [gActiveQuickHub dismissAnimated];
+        return;
+    }
+    DAIQuickHubOverlayView *ov = [[DAIQuickHubOverlayView alloc] initWithFrame:window.bounds];
+    ov.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    ov.onSelectAction = onSelect;
+    gActiveQuickHub = ov;
+    [window addSubview:ov];
+    [ov animateIn];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.backdropView = [[UIView alloc] initWithFrame:self.bounds];
+        self.backdropView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.backdropView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.56];
+        self.backdropView.alpha = 0.0;
+        UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissAnimated)];
+        [self.backdropView addGestureRecognizer:bgTap];
+        [self addSubview:self.backdropView];
+
+        [self buildHubCard];
+    }
+    return self;
+}
+
+- (void)buildHubCard {
+    DAIConfig *cfg = [DAIConfig shared];
+    BOOL liveGiftOn = [DAILiveLocalGift isCurrentlyActive];
+    BOOL jokerOn = [DAIJokerProfile isCurrentlyActive] || cfg.jokerEnabled;
+    BOOL recallOn = cfg.recallGuardEnabled;
+    BOOL playbackOn = ([cfg activePlaybackFeatureCount] > 0);
+
+    CGFloat cardW = MIN(self.bounds.size.width - 36.0, 344.0);
+    CGFloat headerH = 58.0;
+    CGFloat gridTop = headerH + 8.0;
+    CGFloat padX = 14.0;
+    CGFloat gap = 10.0;
+    CGFloat cellW = floor((cardW - padX * 2.0 - gap * 2.0) / 3.0);
+    CGFloat cellH = 74.0;
+    CGFloat gridH = cellH * 3.0 + gap * 2.0;
+    CGFloat footerTop = gridTop + gridH + 14.0;
+    CGFloat footerH = 42.0;
+    CGFloat cardH = footerTop + footerH + 14.0;
+
+    self.cardView = [[UIView alloc] initWithFrame:CGRectMake(floor((self.bounds.size.width - cardW) * 0.5),
+                                                             floor((self.bounds.size.height - cardH) * 0.5),
+                                                             cardW, cardH)];
+    self.cardView.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.11 alpha:0.97];
+    self.cardView.layer.cornerRadius = 22.0;
+    self.cardView.layer.borderWidth = 1.1;
+    self.cardView.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.55].CGColor;
+    self.cardView.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.cardView.layer.shadowOpacity = 0.52;
+    self.cardView.layer.shadowOffset = CGSizeMake(0, 12);
+    self.cardView.layer.shadowRadius = 24.0;
+    self.cardView.alpha = 0.0;
+    self.cardView.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    [self addSubview:self.cardView];
+
+    // Header: Bear Avatar + Title + Version + Close
+    UIImageView *av = [[UIImageView alloc] initWithFrame:CGRectMake(16.0, 13.0, 34.0, 34.0)];
+    av.image = DAIEmbeddedBearIconImage();
+    av.contentMode = UIViewContentModeScaleAspectFill;
+    av.layer.cornerRadius = 17.0;
+    av.layer.masksToBounds = YES;
+    av.layer.borderWidth = 1.2;
+    av.layer.borderColor = [DAITheme amberAccent].CGColor;
+    [self.cardView addSubview:av];
+
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(58.0, 12.0, cardW - 110.0, 20.0)];
+    titleLbl.text = [DAIConfig pluginDisplayName];
+    titleLbl.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+    titleLbl.textColor = [DAITheme primaryText];
+    [self.cardView addSubview:titleLbl];
+
+    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(58.0, 33.0, cardW - 110.0, 15.0)];
+    subLbl.text = [NSString stringWithFormat:@"v%@ · 快捷功能中心", [DAIConfig pluginVersion]];
+    subLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+    subLbl.textColor = [DAITheme amberLightText];
+    [self.cardView addSubview:subLbl];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(cardW - 44.0, 14.0, 30.0, 30.0);
+    closeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    closeBtn.layer.cornerRadius = 15.0;
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[DAITheme secondaryText] forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    [closeBtn addTarget:self action:@selector(dismissAnimated) forControlEvents:UIControlEventTouchUpInside];
+    [self.cardView addSubview:closeBtn];
+
+    UIView *div = [[UIView alloc] initWithFrame:CGRectMake(16.0, headerH - 0.5, cardW - 32.0, 0.5)];
+    div.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    [self.cardView addSubview:div];
+
+    // 3x3 All Plugin Features Grid
+    NSArray<NSDictionary *> *items = @[
+        @{@"key": @"work",     @"title": @"作品数据",   @"icon": @"chart.bar.doc.horizontal.fill", @"tint": [DAITheme amberAccent],                                  @"on": @NO},
+        @{@"key": @"save",     @"title": @"无水印保存", @"icon": @"arrow.down.circle.fill",        @"tint": [DAITheme emeraldAccent],                                @"on": @NO},
+        @{@"key": @"music",    @"title": @"一键识曲",   @"icon": @"music.note",                    @"tint": [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0], @"on": @NO},
+        @{@"key": @"ai",       @"title": @"AI 分析",   @"icon": @"sparkles",                      @"tint": [DAITheme amberLightText],                               @"on": @NO},
+        @{@"key": @"live",     @"title": @"本地刷礼",   @"icon": @"gift.fill",                     @"tint": [DAITheme amberAccent],                                  @"on": @(liveGiftOn)},
+        @{@"key": @"joker",    @"title": @"小丑模式",   @"icon": @"theatermasks.fill",             @"tint": [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0], @"on": @(jokerOn)},
+        @{@"key": @"recall",   @"title": @"消息防撤回", @"icon": @"lock.shield.fill",              @"tint": [DAITheme emeraldAccent],                                @"on": @(recallOn)},
+        @{@"key": @"playback", @"title": @"播放增强",   @"icon": @"bolt.circle.fill",              @"tint": [DAITheme amberAccent],                                  @"on": @(playbackOn)},
+        @{@"key": @"cleaner",  @"title": @"关注清理",   @"icon": @"person.crop.circle.badge.minus",@"tint": [DAITheme coralDanger],                                  @"on": @NO}
+    ];
+
+    for (NSUInteger i = 0; i < items.count; i++) {
+        NSDictionary *item = items[i];
+        NSInteger row = (NSInteger)(i / 3);
+        NSInteger col = (NSInteger)(i % 3);
+        CGFloat x = padX + col * (cellW + gap);
+        CGFloat y = gridTop + row * (cellH + gap);
+
+        UIButton *tile = [UIButton buttonWithType:UIButtonTypeCustom];
+        tile.frame = CGRectMake(x, y, cellW, cellH);
+        tile.backgroundColor = [UIColor colorWithRed:0.14 green:0.14 blue:0.17 alpha:1.0];
+        tile.layer.cornerRadius = 14.0;
+        tile.layer.borderWidth = [item[@"on"] boolValue] ? 1.0 : 0.6;
+        tile.layer.borderColor = [item[@"on"] boolValue]
+            ? [[DAITheme emeraldAccent] colorWithAlphaComponent:0.65].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+        tile.tag = 500 + (NSInteger)i;
+        tile.accessibilityIdentifier = item[@"key"];
+        [tile addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(floor((cellW - 24.0) * 0.5), 14.0, 24.0, 24.0)];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.image = [DAITheme amberSymbol:item[@"icon"] tint:item[@"tint"]];
+        iv.userInteractionEnabled = NO;
+        [tile addSubview:iv];
+
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(4.0, 44.0, cellW - 8.0, 20.0)];
+        lbl.text = item[@"title"];
+        lbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        lbl.textColor = [DAITheme primaryText];
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.adjustsFontSizeToFitWidth = YES;
+        lbl.userInteractionEnabled = NO;
+        [tile addSubview:lbl];
+
+        if ([item[@"on"] boolValue]) {
+            UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(cellW - 14.0, 8.0, 6.0, 6.0)];
+            dot.backgroundColor = [DAITheme emeraldAccent];
+            dot.layer.cornerRadius = 3.0;
+            dot.userInteractionEnabled = NO;
+            [tile addSubview:dot];
+        }
+
+        [self.cardView addSubview:tile];
+    }
+
+    // Bottom Quick Strip
+    if (liveGiftOn) {
+        CGFloat halfW = floor((cardW - padX * 2.0 - 10.0) * 0.5);
+        UIButton *bannerBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        bannerBtn.frame = CGRectMake(padX, footerTop, halfW, footerH);
+        bannerBtn.backgroundColor = [DAITheme amberSoftBg];
+        bannerBtn.layer.cornerRadius = 12.0;
+        bannerBtn.layer.borderWidth = 0.8;
+        bannerBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.55].CGColor;
+        [bannerBtn setTitle:@"📣 触发进场横幅" forState:UIControlStateNormal];
+        [bannerBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
+        bannerBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        bannerBtn.accessibilityIdentifier = @"live_enter";
+        [bannerBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.cardView addSubview:bannerBtn];
+
+        UIButton *setBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        setBtn.frame = CGRectMake(padX + halfW + 10.0, footerTop, halfW, footerH);
+        setBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        setBtn.layer.cornerRadius = 12.0;
+        [setBtn setTitle:@"⚙️ 全部设置" forState:UIControlStateNormal];
+        [setBtn setTitleColor:[DAITheme primaryText] forState:UIControlStateNormal];
+        setBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        setBtn.accessibilityIdentifier = @"settings";
+        [setBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.cardView addSubview:setBtn];
+    } else {
+        UIButton *setBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        setBtn.frame = CGRectMake(padX, footerTop, cardW - padX * 2.0, footerH);
+        setBtn.backgroundColor = [DAITheme amberSoftBg];
+        setBtn.layer.cornerRadius = 12.0;
+        setBtn.layer.borderWidth = 0.8;
+        setBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.45].CGColor;
+        [setBtn setTitle:@"⚙️ 打开全部设置面板" forState:UIControlStateNormal];
+        [setBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
+        setBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+        setBtn.accessibilityIdentifier = @"settings";
+        [setBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.cardView addSubview:setBtn];
+    }
+}
+
+- (void)tileTapped:(UIButton *)sender {
+    NSString *key = sender.accessibilityIdentifier ?: @"";
+    void (^cb)(NSString *) = [self.onSelectAction copy];
+    [self dismissAnimatedWithCompletion:^{
+        if (cb && key.length > 0) cb(key);
+    }];
+}
+
+- (void)animateIn {
+    [UIView animateWithDuration:0.24 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6 options:0 animations:^{
+        self.backdropView.alpha = 1.0;
+        self.cardView.alpha = 1.0;
+        self.cardView.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)dismissAnimated {
+    [self dismissAnimatedWithCompletion:nil];
+}
+
+- (void)dismissAnimatedWithCompletion:(void (^ _Nullable)(void))completion {
+    if (gActiveQuickHub == self) gActiveQuickHub = nil;
+    [UIView animateWithDuration:0.16 animations:^{
+        self.backdropView.alpha = 0.0;
+        self.cardView.alpha = 0.0;
+        self.cardView.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    } completion:^(BOOL finished) {
+        [self removeFromSuperview];
+        if (completion) completion();
+    }];
+}
+
+@end
+
+#pragma mark - Bear Avatar Floating Ball (快捷悬浮窗)
+
 @interface DAIFloatingButton ()
-@property (nonatomic, strong) UIVisualEffectView *blurView;
+@property (nonatomic, strong) UIImageView *avatarImageView;
 @property (nonatomic, strong) CAGradientLayer *ringGradientLayer;
 @property (nonatomic, strong) CAShapeLayer *ringMaskLayer;
-@property (nonatomic, strong) CAGradientLayer *innerGlowLayer;
-@property (nonatomic, strong) CAShapeLayer *sparkleLayer;
-@property (nonatomic, strong) UILabel *badgeLabel;
 @property (nonatomic, strong, nullable) NSTimer *idleTimer;
 @property (nonatomic, assign) BOOL isDockedIdle;
 @end
@@ -29,10 +295,10 @@ static DAIFloatingButton *gFloatingButton = nil;
 
 + (CGFloat)diameterForStyle:(DAIButtonSizeStyle)style {
     switch (style) {
-        case DAIButtonSizeSmall:  return 42.0;
-        case DAIButtonSizeLarge:  return 54.0;
+        case DAIButtonSizeSmall:  return 44.0;
+        case DAIButtonSizeLarge:  return 58.0;
         case DAIButtonSizeMedium:
-        default:                  return 48.0;
+        default:                  return 50.0;
     }
 }
 
@@ -40,6 +306,7 @@ static DAIFloatingButton *gFloatingButton = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         DAIConfig *cfg = [DAIConfig shared];
         if (!cfg.pluginEnabled) {
+            [DAIQuickHubOverlayView dismissIfVisible];
             if (gFloatingButton) {
                 [gFloatingButton cancelIdleTimer];
                 [gFloatingButton removeFromSuperview];
@@ -81,33 +348,25 @@ static DAIFloatingButton *gFloatingButton = nil;
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
         self.clipsToBounds = NO;
-        self.layer.shadowColor = [UIColor colorWithRed:0.15 green:0.42 blue:0.95 alpha:1.0].CGColor;
-        self.layer.shadowOpacity = 0.42;
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = 0.45;
         self.layer.shadowOffset = CGSizeMake(0, 4);
-        self.layer.shadowRadius = 10.0;
+        self.layer.shadowRadius = 9.0;
 
-        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
-        self.blurView = [[UIVisualEffectView alloc] initWithEffect:blur];
-        self.blurView.userInteractionEnabled = NO;
-        self.blurView.clipsToBounds = YES;
-        [self addSubview:self.blurView];
+        // Custom circular bear avatar embedded directly in dylib
+        self.avatarImageView = [[UIImageView alloc] initWithImage:DAIEmbeddedBearIconImage()];
+        self.avatarImageView.contentMode = UIViewContentModeScaleAspectFill;
+        self.avatarImageView.clipsToBounds = YES;
+        self.avatarImageView.userInteractionEnabled = NO;
+        self.avatarImageView.backgroundColor = [UIColor colorWithRed:0.16 green:0.13 blue:0.10 alpha:1.0];
+        [self addSubview:self.avatarImageView];
 
-        // Subtle inner radial-like diagonal tint
-        self.innerGlowLayer = [CAGradientLayer layer];
-        self.innerGlowLayer.colors = @[
-            (id)[UIColor colorWithRed:0.14 green:0.20 blue:0.38 alpha:0.78].CGColor,
-            (id)[UIColor colorWithRed:0.08 green:0.12 blue:0.22 alpha:0.90].CGColor
-        ];
-        self.innerGlowLayer.startPoint = CGPointMake(0, 0);
-        self.innerGlowLayer.endPoint = CGPointMake(1, 1);
-        [self.blurView.contentView.layer addSublayer:self.innerGlowLayer];
-
-        // Luminous gradient border ring
+        // Warm amber outer border ring
         self.ringGradientLayer = [CAGradientLayer layer];
         self.ringGradientLayer.colors = @[
-            (id)[UIColor colorWithRed:0.34 green:0.86 blue:0.98 alpha:1.0].CGColor,
-            (id)[UIColor colorWithRed:0.42 green:0.52 blue:1.00 alpha:1.0].CGColor,
-            (id)[UIColor colorWithRed:0.30 green:0.82 blue:0.68 alpha:1.0].CGColor
+            (id)[UIColor colorWithRed:0.99 green:0.86 blue:0.48 alpha:1.0].CGColor,
+            (id)[DAITheme amberAccent].CGColor,
+            (id)[UIColor colorWithRed:0.86 green:0.46 blue:0.12 alpha:1.0].CGColor
         ];
         self.ringGradientLayer.startPoint = CGPointMake(0, 0);
         self.ringGradientLayer.endPoint = CGPointMake(1, 1);
@@ -117,19 +376,6 @@ static DAIFloatingButton *gFloatingButton = nil;
         self.ringMaskLayer.lineWidth = 2.0;
         self.ringGradientLayer.mask = self.ringMaskLayer;
         [self.layer addSublayer:self.ringGradientLayer];
-
-        // Drawn 4-point AI sparkle star (top-right inside badge)
-        self.sparkleLayer = [CAShapeLayer layer];
-        self.sparkleLayer.fillColor = [UIColor colorWithRed:0.52 green:0.92 blue:1.0 alpha:1.0].CGColor;
-        [self.layer addSublayer:self.sparkleLayer];
-
-        // Crisp "AI" label
-        self.badgeLabel = [[UILabel alloc] init];
-        self.badgeLabel.text = @"AI";
-        self.badgeLabel.textColor = [UIColor whiteColor];
-        self.badgeLabel.textAlignment = NSTextAlignmentCenter;
-        self.badgeLabel.userInteractionEnabled = NO;
-        [self addSubview:self.badgeLabel];
 
         [self addTarget:self action:@selector(touchDownAnim) forControlEvents:UIControlEventTouchDown];
         [self addTarget:self action:@selector(touchUpAnim) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
@@ -151,31 +397,12 @@ static DAIFloatingButton *gFloatingButton = nil;
     CGFloat h = self.bounds.size.height;
     CGFloat radius = MIN(w, h) * 0.5;
 
-    self.blurView.frame = self.bounds;
-    self.blurView.layer.cornerRadius = radius;
-    self.innerGlowLayer.frame = self.blurView.bounds;
+    self.avatarImageView.frame = CGRectInset(self.bounds, 1.5, 1.5);
+    self.avatarImageView.layer.cornerRadius = MAX(0.0, radius - 1.5);
 
     self.ringGradientLayer.frame = self.bounds;
-    UIBezierPath *ringPath = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 1.0, 1.0) cornerRadius:radius - 1.0];
+    UIBezierPath *ringPath = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 1.0, 1.0) cornerRadius:MAX(0.0, radius - 1.0)];
     self.ringMaskLayer.path = ringPath.CGPath;
-
-    // Label slightly offset left-bottom to balance top-right sparkle
-    self.badgeLabel.font = [UIFont systemFontOfSize:round(w * 0.31) weight:UIFontWeightBold];
-    self.badgeLabel.frame = CGRectMake(0, h * 0.10, w * 0.90, h * 0.84);
-
-    // 4-point star path
-    CGFloat sx = w * 0.72;
-    CGFloat sy = h * 0.27;
-    CGFloat sr = w * 0.135;
-    CGFloat ir = sr * 0.30;
-    UIBezierPath *star = [UIBezierPath bezierPath];
-    [star moveToPoint:CGPointMake(sx, sy - sr)];
-    [star addQuadCurveToPoint:CGPointMake(sx + sr, sy) controlPoint:CGPointMake(sx + ir, sy - ir)];
-    [star addQuadCurveToPoint:CGPointMake(sx, sy + sr) controlPoint:CGPointMake(sx + ir, sy + ir)];
-    [star addQuadCurveToPoint:CGPointMake(sx - sr, sy) controlPoint:CGPointMake(sx - ir, sy + ir)];
-    [star addQuadCurveToPoint:CGPointMake(sx, sy - sr) controlPoint:CGPointMake(sx - ir, sy - ir)];
-    [star closePath];
-    self.sparkleLayer.path = star.CGPath;
 }
 
 - (void)applyStyleLive {
@@ -227,9 +454,9 @@ static DAIFloatingButton *gFloatingButton = nil;
     self.isDockedIdle = YES;
     CGFloat w = self.window.bounds.size.width;
     BOOL onLeft = (self.center.x < w * 0.5);
-    CGFloat tuckedX = onLeft ? (self.bounds.size.width * 0.24) : (w - self.bounds.size.width * 0.24);
+    CGFloat tuckedX = onLeft ? (self.bounds.size.width * 0.28) : (w - self.bounds.size.width * 0.28);
     [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
-        self.alpha = 0.48;
+        self.alpha = 0.62;
         self.center = CGPointMake(tuckedX, self.center.y);
     } completion:nil];
 }
@@ -304,6 +531,7 @@ static DAIFloatingButton *gFloatingButton = nil;
     if (lp.state == UIGestureRecognizerStateBegan) {
         [self wakeUpAnimated:YES];
         self.transform = CGAffineTransformIdentity;
+        [DAIQuickHubOverlayView dismissIfVisible];
         [DAISettingsController presentFromTopViewController];
     }
 }
@@ -312,71 +540,33 @@ static DAIFloatingButton *gFloatingButton = nil;
     BOOL wasDocked = self.isDockedIdle;
     [self touchUpAnim];
     if (wasDocked) {
-        // First tap wakes up from edge dock cleanly
         return;
     }
-    if ([DAIConfig shared].confirmBeforeAnalyze) {
-        [self promptConfirmVideoAnalysis];
-    } else {
-        [self triggerVideoAnalysis];
-    }
-}
-
-- (NSString *)currentModeAndModelSummary {
-    DAIConfig *cfg = [DAIConfig shared];
-    if (cfg.runMode == DAIRunModeSingle) {
-        return [NSString stringWithFormat:@"%@ · %@", [DAIConfig shortNameForProvider:cfg.singleProvider], [cfg modelForProvider:cfg.singleProvider]];
-    }
-    if (cfg.runMode == DAIRunModeRelay) {
-        return [NSString stringWithFormat:@"接力：%@ → %@",
-                [DAIConfig shortNameForProvider:cfg.relayExtractorProvider],
-                [DAIConfig shortNameForProvider:cfg.relayWriterProvider]];
-    }
-    NSMutableArray<NSString *> *list = [NSMutableArray array];
-    if (cfg.parallelEnableGemini)   [list addObject:@"Gemini"];
-    if (cfg.parallelEnableGPT)      [list addObject:@"GPT"];
-    if (cfg.parallelEnableDeepSeek) [list addObject:@"DeepSeek"];
-    if (list.count == 0) [list addObject:@"Gemini"];
-    return [NSString stringWithFormat:@"并行对比：%@", [list componentsJoinedByString:@" + "]];
-}
-
-- (void)promptConfirmVideoAnalysis {
-    UIViewController *top = [DAIVideoExtractor topMostViewController];
-    if (!top) {
-        [self triggerVideoAnalysis];
-        return;
-    }
-    DAIVideoContext *previewCtx = [DAIVideoExtractor extractCurrentVideoContextExcludingViews:@[self]];
-    NSString *videoSnippet = previewCtx.descText.length > 0 ? previewCtx.descText : @"（当前播放画面）";
-    if (videoSnippet.length > 28) {
-        videoSnippet = [[videoSnippet substringToIndex:28] stringByAppendingString:@"…"];
-    }
-    NSString *msg = [NSString stringWithFormat:@"模型：%@\n模板：%@\n视频：%@",
-                     [self currentModeAndModelSummary],
-                     [[DAIConfig shared] activeTemplateTitle],
-                     videoSnippet];
-
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"确认分析当前视频？" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    UIWindow *window = self.window ?: [DAIVideoExtractor activeKeyWindow];
+    if (!window) return;
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"AI 分析" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [weakSelf triggerVideoAnalysisWithPreExtractedContext:previewCtx];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"📊 作品数据" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [DAIQuickHubOverlayView presentInWindow:window onSelect:^(NSString *actionKey) {
+        [weakSelf executeQuickAction:actionKey];
+    }];
+}
+
+- (void)executeQuickAction:(NSString *)actionKey {
+    if ([actionKey isEqualToString:@"work"]) {
         [DAIWorkInspector presentForCurrentVideo];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"📥 无水印保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    } else if ([actionKey isEqualToString:@"save"]) {
         [DAIMediaSaver presentForCurrentVideo];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"🎵 一键识曲" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    } else if ([actionKey isEqualToString:@"music"]) {
         [DAIMusicRecognizer recognizeCurrentVideoMusic];
-    }]];
-    if ([DAIConfig shared].jokerEnabled) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"🤡 小丑模式" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [DAIJokerProfile triggerFromCurrentScreenAuthor];
-        }]];
+    } else if ([actionKey isEqualToString:@"ai"]) {
+        [self triggerVideoAnalysis];
+    } else if ([actionKey isEqualToString:@"live_enter"]) {
+        [DAILiveLocalGift triggerLocalEnterBannerNow];
+    } else if ([actionKey isEqualToString:@"settings"]) {
+        [DAISettingsController presentFromTopViewController];
+    } else {
+        // live / joker / recall / playback / cleaner
+        [DAISettingsController presentModuleWithKey:actionKey];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [top presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)triggerVideoAnalysis {

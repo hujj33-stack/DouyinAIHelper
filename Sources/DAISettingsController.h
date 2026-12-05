@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (void)presentFromTopViewController;
 + (void)presentHistoryFromTopViewController;
++ (void)presentModuleWithKey:(NSString *)moduleKey;
 
 @end
 

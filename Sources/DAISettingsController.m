@@ -1677,6 +1677,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @end
 
+@interface UIViewController (DAIQuickModuleModalDismiss)
+- (void)dai_dismissQuickModal;
+@end
+
 #pragma mark - 9. Clean Root Settings Controller (虎渐渐抖音助手)
 
 @implementation DAISettingsController
@@ -1699,6 +1703,35 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     if (!top) return;
     DAIHistoryViewController *vc = [[DAIHistoryViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     vc.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStyleDone target:vc action:@selector(dai_dismissModal)];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [top presentViewController:nav animated:YES completion:nil];
+}
+
++ (void)presentModuleWithKey:(NSString *)moduleKey {
+    UIViewController *top = [DAIVideoExtractor topMostViewController];
+    if (!top) return;
+    UIViewController *vc = nil;
+    if ([moduleKey isEqualToString:@"live"]) {
+        vc = [DAILiveLocalGift createSettingsViewController];
+    } else if ([moduleKey isEqualToString:@"joker"]) {
+        vc = [[DAIJokerSettingsViewController alloc] init];
+    } else if ([moduleKey isEqualToString:@"recall"]) {
+        vc = [[DAIRecallSettingsViewController alloc] init];
+    } else if ([moduleKey isEqualToString:@"playback"]) {
+        vc = [[DAIPlaybackSettingsViewController alloc] init];
+    } else if ([moduleKey isEqualToString:@"cleaner"]) {
+        vc = [[DAICleanerConfigViewController alloc] init];
+    } else if ([moduleKey isEqualToString:@"ai"]) {
+        vc = [[DAIAIHubSettingsViewController alloc] init];
+    } else if ([moduleKey isEqualToString:@"music"]) {
+        vc = [[DAIMusicConfigViewController alloc] init];
+    }
+    if (!vc) {
+        [self presentFromTopViewController];
+        return;
+    }
+    vc.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStyleDone target:vc action:@selector(dai_dismissQuickModal)];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     [top presentViewController:nav animated:YES completion:nil];
@@ -1739,6 +1772,17 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     UIView *selBg = [[UIView alloc] init];
     selBg.backgroundColor = [DAITheme cardHighlightBg];
     cell.selectedBackgroundView = selBg;
+    if ([cell.accessoryView isKindOfClass:[UISwitch class]]) {
+        ((UISwitch *)cell.accessoryView).onTintColor = [DAITheme amberAccent];
+    }
+}
+
+- (void)toggleQuickFloatingBall:(UISwitch *)sw {
+    DAIConfig *cfg = [DAIConfig shared];
+    cfg.pluginEnabled = sw.on;
+    if (sw.on) cfg.hasAcceptedNotice = YES;
+    [DAIFloatingButton syncVisibilityWithConfig];
+    [self refreshAmberHeroHeader];
 }
 
 - (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
@@ -1757,25 +1801,42 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 - (void)closeSelf { [self dismissViewControllerAnimated:YES completion:nil]; }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"功能列表" : @"配置与帮助";
+    if (section == 0) return @"快捷悬浮窗";
+    if (section == 1) return @"功能列表";
+    return @"配置与帮助";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"刷视频时长按画面即可呼出快捷卡片；任意界面三指双击也可打开本面板。";
+    if (section == 0) return @"开启后在屏幕边缘显示小熊快捷悬浮球，轻点一键呼出全部 9 项插件功能，长按直达本设置页。";
+    if (section == 1) return @"刷视频时长按画面也可呼出快捷卡片；任意界面三指双击同样可打开本面板。";
     return nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 9 : 5;
+    if (section == 0) return 1;
+    return section == 1 ? 9 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     DAIConfig *cfg = [DAIConfig shared];
 
     if (indexPath.section == 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"显示快捷悬浮球";
+        cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        cell.textLabel.textColor = [DAITheme primaryText];
+        cell.detailTextLabel.text = @"点按一键快捷调用全插件功能 · 长按打开设置";
+        cell.detailTextLabel.textColor = cfg.pluginEnabled ? [DAITheme amberLightText] : [DAITheme secondaryText];
+        cell.imageView.image = DAISymbolImage(@"circle.grid.3x3.circle.fill", [DAITheme amberAccent]);
+        cell.accessoryView = [DAITheme amberSwitchOn:cfg.pluginEnabled target:self action:@selector(toggleQuickFloatingBall:)];
+        return cell;
+    }
+
+    if (indexPath.section == 1) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
@@ -1875,7 +1936,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 0) {
+    if (indexPath.section == 0) return;
+    if (indexPath.section == 1) {
         if (indexPath.row == 0) {
             [self dismissViewControllerAnimated:YES completion:^{
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1956,4 +2018,8 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
 @implementation DAIHistoryViewController (ModalDismiss)
 - (void)dai_dismissModal { [self dismissViewControllerAnimated:YES completion:nil]; }
+@end
+
+@implementation UIViewController (DAIQuickModuleModalDismiss)
+- (void)dai_dismissQuickModal { [self dismissViewControllerAnimated:YES completion:nil]; }
 @end
