@@ -17,17 +17,21 @@ static os_unfair_lock gDAILiveGiftLock = OS_UNFAIR_LOCK_INIT;
 
 static __weak id gActiveLiveDispatcher = nil;
 static __weak id gLastGiftStore = nil;
+static __weak id gActiveGiftAnimRouter = nil;
 static id gLastRoomCommonTemplate = nil;
 static id gLastRoomAnchorUser = nil;
 static id gLastRoomGiftMsgTemplate = nil;
+static id gLastBigGiftMsgTemplate = nil;
 static id gLastRoomMemberMsgTemplate = nil;
 static id gLastVipMemberMsgTemplate = nil;
 static id gLastRoomUserSeqMsgTemplate = nil;
 static id gHarvestedHighPayGrade = nil;
 static NSInteger gHarvestedHighPayGradeLevel = 0;
+static NSString *gHarvestedPayGradeIconURLSample = nil;
 static NSString *gLastTappedGiftArgClass = nil;
 static NSString *gLastDispatchedGiftSummary = nil;
 static NSString *gLastRealGiftSampleDesc = nil;
+static NSString *gAnimRouterMethodsSummary = nil;
 static NSMutableSet<NSString *> *gSeenLiveMsgClasses = nil;
 static const char kDAIAssocIsOurFakeMsgKey = 0;
 static BOOL gDAILGInPayGradeHook = NO;
@@ -229,15 +233,63 @@ static BOOL DAILGPayGradeHasRealIcon(id pg) {
     return NO;
 }
 
+static void DAILGPatchImageURLsForLevel(id imgObj, NSInteger oldLv, NSInteger newLv) {
+    if (!imgObj || oldLv <= 0 || newLv <= 0 || oldLv == newLv) return;
+    id arr = DAILGKVC(imgObj, @"urlListArray") ?: DAILGKVC(imgObj, @"URLListArray");
+    if (![arr isKindOfClass:[NSMutableArray class]]) return;
+    NSMutableArray *mut = (NSMutableArray *)arr;
+    NSString *oldStr = [NSString stringWithFormat:@"%ld", (long)oldLv];
+    NSString *newStr = [NSString stringWithFormat:@"%ld", (long)newLv];
+    NSArray<NSString *> *patterns = @[
+        [NSString stringWithFormat:@"_%@.", oldStr],
+        [NSString stringWithFormat:@"_%@_", oldStr],
+        [NSString stringWithFormat:@"_%@~", oldStr],
+        [NSString stringWithFormat:@"level_%@", oldStr],
+        [NSString stringWithFormat:@"grade_%@", oldStr],
+        [NSString stringWithFormat:@"v1_%@", oldStr]
+    ];
+    NSArray<NSString *> *repls = @[
+        [NSString stringWithFormat:@"_%@.", newStr],
+        [NSString stringWithFormat:@"_%@_", newStr],
+        [NSString stringWithFormat:@"_%@~", newStr],
+        [NSString stringWithFormat:@"level_%@", newStr],
+        [NSString stringWithFormat:@"grade_%@", newStr],
+        [NSString stringWithFormat:@"v1_%@", newStr]
+    ];
+    for (NSUInteger i = 0; i < mut.count; i++) {
+        id item = mut[i];
+        if (![item isKindOfClass:[NSString class]]) continue;
+        NSString *u = (NSString *)item;
+        for (NSUInteger p = 0; p < patterns.count; p++) {
+            if ([u containsString:patterns[p]]) {
+                u = [u stringByReplacingOccurrencesOfString:patterns[p] withString:repls[p]];
+                break;
+            }
+        }
+        mut[i] = u;
+    }
+}
+
+static NSString *DAILGFirstURLFromLiveImage(id imgObj) {
+    if (!imgObj) return @"";
+    id arr = DAILGKVC(imgObj, @"urlListArray") ?: DAILGKVC(imgObj, @"URLListArray");
+    if ([arr isKindOfClass:[NSArray class]] && ((NSArray *)arr).count > 0 && [((NSArray *)arr).firstObject isKindOfClass:[NSString class]]) {
+        return (NSString *)((NSArray *)arr).firstObject;
+    }
+    return @"";
+}
+
 static id DAILGBuildCustomPayGradeFromBase(id _Nullable basePG) {
     NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
     id pg = nil;
     os_unfair_lock_lock(&gDAILiveGiftLock);
     id harvested = gHarvestedHighPayGrade;
+    NSInteger harvestedLv = gHarvestedHighPayGradeLevel;
     os_unfair_lock_unlock(&gDAILiveGiftLock);
 
-    // Prefer a real harvested high-level payGrade template (has authentic official badge icons!) or basePG
+    // Prefer a real harvested payGrade template (has authentic official badge icons!) or basePG
     id source = (harvested && DAILGPayGradeHasRealIcon(harvested)) ? harvested : (basePG ?: harvested);
+    NSInteger srcLv = (source == harvested) ? harvestedLv : (NSInteger)DAILGLong(DAILGKVC(source, @"level"));
     if (source && [source respondsToSelector:@selector(copyWithZone:)]) {
         @try { pg = [source copy]; } @catch (NSException *e) { pg = nil; }
     }
@@ -248,6 +300,19 @@ static id DAILGBuildCustomPayGradeFromBase(id _Nullable basePG) {
         }
     }
     if (pg) {
+        // Rewrite level digits inside official Douyin CDN badge icon URLs so the rendered PNG matches lv (e.g. Lv.75)!
+        if (srcLv > 0 && srcLv != lv) {
+            for (NSString *ik in @[@"newImIconWithLevel", @"imIconWithLevel", @"newLiveIcon", @"liveIcon", @"icon", @"buffBadge"]) {
+                id imgObj = DAILGKVC(pg, ik);
+                if (imgObj && [imgObj respondsToSelector:@selector(copyWithZone:)]) {
+                    @try {
+                        id imgCopy = [imgObj copy];
+                        DAILGPatchImageURLsForLevel(imgCopy, srcLv, lv);
+                        DAILGSafeSet(pg, ik, imgCopy);
+                    } @catch (NSException *e) {}
+                }
+            }
+        }
         DAILGSafeSet(pg, @"level", @(lv));
         DAILGSafeSet(pg, @"gradeLevel", @(lv));
         DAILGSafeSet(pg, @"score", @(MAX(100000LL, (long long)lv * 50000LL)));
@@ -592,8 +657,12 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
     if (!giftMsgCls) return YES;
 
     id fakeMsg = nil;
+    long long primaryEffId = gift ? DAILGLong(DAILGKVC(gift, @"primaryEffectId")) : 0LL;
+    BOOL isBigEffectGift = (primaryEffId > 0 || unitDia >= 100);
+
     os_unfair_lock_lock(&gDAILiveGiftLock);
-    id msgTpl = gLastRoomGiftMsgTemplate;
+    // CRITICAL: For big full-screen effect gifts, ONLY clone a real BIG gift template (never a 1-diamond small gift template whose tray/priority suppresses effects!)
+    id msgTpl = isBigEffectGift ? gLastBigGiftMsgTemplate : gLastRoomGiftMsgTemplate;
     id anchorUser = gLastRoomAnchorUser;
     os_unfair_lock_unlock(&gDAILiveGiftLock);
 
@@ -637,11 +706,42 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
     DAILGSafeSet(fakeMsg, @"sendType", @(0));
     DAILGSafeSet(fakeMsg, @"clientGiftSource", @(0));
     DAILGSafeSet(fakeMsg, @"forceDisplayEffects", @(1));
+    DAILGSafeSet(fakeMsg, @"bannedDisplayEffects", @(0));
+    DAILGSafeSet(fakeMsg, @"displayForSelf", @(1));
     DAILGSafeSet(fakeMsg, @"fanTicketCount", @(totalCost));
     DAILGSafeSet(fakeMsg, @"roomFanTicketCount", @(gSessionContribution));
 
-    // PRESERVE real cloned trayInfo if msgTpl already had one (keeps official tray images & modes intact!);
-    // only create a clean fallback HTSLiveGiftTrayInfo if trayInfo is nil!
+    // CRITICAL FOR OFFICIAL FULL-SCREEN BIG GIFT EFFECTS:
+    // Populate assetIdsArray (GPBInt64Array) with gift.primaryEffectId so Douyin's official AlphaVideo/MP4 player downloads & renders the full-screen animation!
+    if (primaryEffId > 0) {
+        DAILGSafeSet(fakeMsg, @"effectId", @(primaryEffId));
+        id assetArr = DAILGKVC(fakeMsg, @"assetIdsArray");
+        if (assetArr) {
+            SEL rmSel = NSSelectorFromString(@"removeAll");
+            if ([assetArr respondsToSelector:rmSel]) {
+                @try { ((void (*)(id, SEL))objc_msgSend)(assetArr, rmSel); } @catch (NSException *e) {}
+            }
+            SEL addValSel = NSSelectorFromString(@"addValue:");
+            if ([assetArr respondsToSelector:addValSel]) {
+                @try { ((void (*)(id, SEL, long long))objc_msgSend)(assetArr, addValSel, primaryEffId); } @catch (NSException *e) {}
+            }
+        }
+        // Also populate priority (if HTSLiveGiftMessage_Priority exists) so effect queue never drops it
+        if (!DAILGKVC(fakeMsg, @"priority")) {
+            Class prioCls = NSClassFromString(@"HTSLiveGiftMessage_Priority");
+            if (prioCls) {
+                id pr = nil;
+                @try { pr = [[prioCls alloc] init]; } @catch (NSException *e) {}
+                if (pr) {
+                    DAILGSafeSet(pr, @"selfGetPriority", @(1));
+                    DAILGSafeSet(pr, @"priority", @(1));
+                    DAILGSafeSet(fakeMsg, @"priority", pr);
+                }
+            }
+        }
+    }
+
+    // PRESERVE real cloned trayInfo if available; otherwise construct clean HTSLiveGiftTrayInfo with HTSLiveText
     id existingTray = DAILGKVC(fakeMsg, @"trayInfo");
     if (!existingTray) {
         Class trayCls = NSClassFromString(@"HTSLiveGiftTrayInfo");
@@ -652,6 +752,7 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
                 id trayTxt = DAILGBuildLiveText([NSString stringWithFormat:@"送出 %@", giftName], giftName);
                 if (trayTxt) DAILGSafeSet(ti, @"trayDisplayText", trayTxt);
                 DAILGSafeSet(ti, @"canMirror", @YES);
+                if (isBigEffectGift) DAILGSafeSet(ti, @"trayLevel", @(3));
                 DAILGSafeSet(fakeMsg, @"trayInfo", ti);
             }
         }
@@ -660,15 +761,27 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
         if (trayTxt) DAILGSafeSet(existingTray, @"trayDisplayText", trayTxt);
     }
 
-    gLastDispatchedGiftSummary = [NSString stringWithFormat:@"%@ (id=%lld, cls=%@, eff=%lld, room=%lld, nonSelfUid=1)",
-                                  giftName, gid, gift ? NSStringFromClass([gift class]) : @"nil",
-                                  gift ? DAILGLong(DAILGKVC(gift, @"primaryEffectId")) : 0LL,
-                                  common ? DAILGLong(DAILGKVC(common, @"roomId")) : 0LL];
+    gLastDispatchedGiftSummary = [NSString stringWithFormat:@"%@ (id=%lld, eff=%lld, big=%d, room=%lld, router=%@)",
+                                  giftName, gid, primaryEffId, isBigEffectGift ? 1 : 0,
+                                  common ? DAILGLong(DAILGKVC(common, @"roomId")) : 0LL,
+                                  gActiveGiftAnimRouter ? NSStringFromClass([gActiveGiftAnimRouter class]) : @"nil"];
 
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             ((void (*)(id, SEL, id))objc_msgSend)(dispatcher, addFakeSel, fakeMsg);
         } @catch (NSException *e) {}
+
+        // If big full-screen effect gift & we captured IESLive giftAnimationRouter, also notify router directly if it exposes a message/effect entry!
+        id router = gActiveGiftAnimRouter;
+        if (isBigEffectGift && router) {
+            for (NSString *rSelName in @[@"dispatchGiftMessage:", @"receiveGiftMessage:", @"handleGiftMessage:", @"addGiftMessage:", @"playEffectWithGiftMessage:", @"playGiftAnimationWithMessage:"]) {
+                SEL rs = NSSelectorFromString(rSelName);
+                if ([router respondsToSelector:rs]) {
+                    @try { ((void (*)(id, SEL, id))objc_msgSend)(router, rs, fakeMsg); } @catch (NSException *e) {}
+                    break;
+                }
+            }
+        }
 
         // Refresh gift store wallet UI & online audience rank immediately
         id store = gLastGiftStore;
@@ -737,6 +850,9 @@ static void DAILGObserveIncomingLiveMessage(id dispatcher, id msg) {
                 os_unfair_lock_lock(&gDAILiveGiftLock);
                 gHarvestedHighPayGrade = pg;
                 gHarvestedHighPayGradeLevel = lv;
+                id iconObj = DAILGKVC(pg, @"newImIconWithLevel") ?: DAILGKVC(pg, @"imIconWithLevel") ?: DAILGKVC(pg, @"newLiveIcon") ?: DAILGKVC(pg, @"liveIcon");
+                NSString *uSample = DAILGFirstURLFromLiveImage(iconObj);
+                if (uSample.length > 0) gHarvestedPayGradeIconURLSample = uSample;
                 os_unfair_lock_unlock(&gDAILiveGiftLock);
             }
         } else if ([DAILiveLocalGift isCurrentlyActive]) {
@@ -750,8 +866,10 @@ static void DAILGObserveIncomingLiveMessage(id dispatcher, id msg) {
         id giftObj = DAILGKVC(msg, @"gift");
         if (giftObj) DAILGIndexGiftStruct(giftObj, YES);
         id toU = DAILGKVC(msg, @"toUser");
+        long long eff = giftObj ? DAILGLong(DAILGKVC(giftObj, @"primaryEffectId")) : 0LL;
         os_unfair_lock_lock(&gDAILiveGiftLock);
         if (!gLastRoomGiftMsgTemplate) gLastRoomGiftMsgTemplate = msg;
+        if (eff > 0 && !gLastBigGiftMsgTemplate) gLastBigGiftMsgTemplate = msg;
         if (toU && !gLastRoomAnchorUser) gLastRoomAnchorUser = toU;
         if (!gLastRealGiftSampleDesc) {
             id cObj = DAILGKVC(msg, @"common");
@@ -1018,9 +1136,37 @@ static void DAILGInstallVerifiedHooks(void) {
         }
     }
 
-    // 6b. HTSLiveUser -payGrade & -level (Native wealth badge next to gift-panel diamonds + native chat badge for self!)
+    // 6b. HTSLiveUser -payGrade, -hasPayGrade & -level (Force-resolve GPBMessage @dynamic methods FIRST so DAISafeSwizzle hits!)
     Class liveUserCls = NSClassFromString(@"HTSLiveUser");
     if (liveUserCls) {
+        // CRITICAL: GPBMessage @dynamic getters are attached lazily via resolveInstanceMethod: on first call!
+        id dummyUser = nil;
+        @try { dummyUser = [[liveUserCls alloc] init]; } @catch (NSException *e) {}
+        if (dummyUser) {
+            @try { (void)[dummyUser valueForKey:@"payGrade"]; } @catch (NSException *e) {}
+            @try { (void)[dummyUser valueForKey:@"hasPayGrade"]; } @catch (NSException *e) {}
+            @try { (void)[dummyUser valueForKey:@"level"]; } @catch (NSException *e) {}
+        }
+
+        SEL sHasPG = NSSelectorFromString(@"hasPayGrade");
+        Method mHasPG = class_getInstanceMethod(liveUserCls, sHasPG);
+        if (mHasPG) {
+            __block IMP origHasPG = method_getImplementation(mHasPG);
+            IMP replHasPG = imp_implementationWithBlock(^BOOL(id selfObj) {
+                if ([DAILiveLocalGift isCurrentlyActive] && !gDAILGInPayGradeHook) {
+                    NSString *myUid = DAILGStr(DAILGKVC(DAILGRealLoginUser(), @"userID"));
+                    NSString *uUid = DAILGStr(DAILGKVC(selfObj, @"id_p") ?: DAILGKVC(selfObj, @"userID"));
+                    if (myUid.length > 0 && [uUid isEqualToString:myUid]) {
+                        return YES;
+                    }
+                }
+                return origHasPG ? ((BOOL (*)(id, SEL))origHasPG)(selfObj, sHasPG) : NO;
+            });
+            IMP actual = DAISafeSwizzle(liveUserCls, sHasPG, NO, 'B', "", replHasPG);
+            if (actual) { origHasPG = actual; DAILGLogHook(@"HTSLiveUser", @"hasPayGrade", YES, DAILGMethodDesc(liveUserCls, sHasPG)); }
+            else { imp_removeBlock(replHasPG); }
+        }
+
         SEL sPG = NSSelectorFromString(@"payGrade");
         Method mPG = class_getInstanceMethod(liveUserCls, sPG);
         if (mPG) {
@@ -1062,6 +1208,40 @@ static void DAILGInstallVerifiedHooks(void) {
             if (actual) { origLv = actual; DAILGLogHook(@"HTSLiveUser", @"level", YES, DAILGMethodDesc(liveUserCls, sLv)); }
             else { imp_removeBlock(replLv); }
         }
+    }
+
+    // 6c. Capture IESLiveDynamicGiftStore / IESLiveBigGiftComboView giftAnimationRouter for big full-screen effect diagnostics & dispatch
+    for (NSString *rHolderName in @[@"IESLiveDynamicGiftStore", @"IESLiveBigGiftComboView"]) {
+        Class hCls = NSClassFromString(rHolderName);
+        if (!hCls) continue;
+        SEL sRouter = NSSelectorFromString(@"giftAnimationRouter");
+        Method mRouter = class_getInstanceMethod(hCls, sRouter);
+        if (!mRouter) continue;
+        __block IMP origR = method_getImplementation(mRouter);
+        IMP replR = imp_implementationWithBlock(^id(id selfObj) {
+            id r = origR ? ((id (*)(id, SEL))origR)(selfObj, sRouter) : nil;
+            if (r) {
+                gActiveGiftAnimRouter = r;
+                if (!gAnimRouterMethodsSummary) {
+                    NSMutableArray *ms = [NSMutableArray array];
+                    unsigned int mc = 0;
+                    Method *ml = class_copyMethodList([r class], &mc);
+                    for (unsigned int i = 0; i < mc && ms.count < 10; i++) {
+                        NSString *sn = NSStringFromSelector(method_getName(ml[i]));
+                        NSString *low = sn.lowercaseString;
+                        if ([low containsString:@"play"] || [low containsString:@"gift"] || [low containsString:@"effect"] || [low containsString:@"dispatch"] || [low containsString:@"message"] || [low containsString:@"node"]) {
+                            [ms addObject:sn];
+                        }
+                    }
+                    if (ml) free(ml);
+                    gAnimRouterMethodsSummary = [NSString stringWithFormat:@"%@: %@", NSStringFromClass([r class]), [ms componentsJoinedByString:@", "]];
+                }
+            }
+            return r;
+        });
+        IMP actual = DAISafeSwizzle(hCls, sRouter, NO, '@', "", replR);
+        if (actual) { origR = actual; DAILGLogHook(rHolderName, @"giftAnimationRouter", YES, @"@16@0:8"); }
+        else { imp_removeBlock(replR); }
     }
 
     // 7. Suppress automatic GiftPanel close right after tapping Send (< 0.90s window; manual tap outside still closes!)
@@ -1621,6 +1801,12 @@ static void DAILGInstallVerifiedHooks(void) {
      (long)gHarvestedHighPayGradeLevel,
      gLastRoomUserSeqMsgTemplate ? NSStringFromClass([gLastRoomUserSeqMsgTemplate class]) : @"待捕获",
      gLastVipMemberMsgTemplate ? @"已捕获" : @"待捕获"];
+    if (gHarvestedPayGradeIconURLSample.length > 0) {
+        [out appendFormat:@"徽章图标样本：%@\n", gHarvestedPayGradeIconURLSample];
+    }
+    if (gAnimRouterMethodsSummary.length > 0) {
+        [out appendFormat:@"特效路由器：%@\n", gAnimRouterMethodsSummary];
+    }
     [out appendFormat:@"最近送礼参数类：%@ · 派发详情：%@\n", gLastTappedGiftArgClass ?: @"无", gLastDispatchedGiftSummary ?: @"无"];
     [out appendFormat:@"真实礼物样本：%@\n", gLastRealGiftSampleDesc ?: @"本场暂无他人送礼"];
     if (gSeenLiveMsgClasses.count > 0) {
