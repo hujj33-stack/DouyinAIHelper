@@ -31,11 +31,12 @@ static BOOL gStagedVoiceArmedForRecordSwap = NO;
 
 // Floating UI overlays
 static __weak UIButton *gActiveMenuForwardBtn = nil;
-static __weak UIView *gActiveMenuHostView = nil;
+static __weak UIView *gActiveMenuTriggerLabel = nil;
 static __weak UIView *gStagedFloatingBar = nil;
 static __weak UILabel *gStagedBarInfoLabel = nil;
 static __weak UIViewController *gLastActiveChatVC = nil;
 static NSString *gLastRecordedTempPath = nil;
+static NSString *gLastMenuContainerClass = nil;
 
 static void DAIVFInitOnce(void) {
     static dispatch_once_t onceToken;
@@ -161,6 +162,23 @@ static NSString *DAIVFSnapshotFileToStaging(NSString *srcPath, NSString *prefix)
     return nil;
 }
 
+static BOOL DAIVFFileHasAudioMagicBytes(NSString *path) {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!fh) return NO;
+    NSData *head = [fh readDataOfLength:16];
+    [fh closeFile];
+    if (head.length < 8) return NO;
+    const unsigned char *b = (const unsigned char *)head.bytes;
+    // #!AMR, OggS, RIFF, ID3, ftyp (at offset 4), ADTS AAC (FF F1 / FF F9), MP3 (FF FB)
+    if (memcmp(b, "#!AMR", 5) == 0) return YES;
+    if (memcmp(b, "OggS", 4) == 0) return YES;
+    if (memcmp(b, "RIFF", 4) == 0) return YES;
+    if (memcmp(b, "ID3", 3) == 0) return YES;
+    if (head.length >= 8 && memcmp(b + 4, "ftyp", 4) == 0) return YES;
+    if (b[0] == 0xFF && (b[1] == 0xF1 || b[1] == 0xF9 || b[1] == 0xFB || b[1] == 0xF3)) return YES;
+    return NO;
+}
+
 static NSString *DAIVFSearchRecentCachedVoiceInSandbox(NSString * _Nullable md5Hint) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
@@ -171,32 +189,36 @@ static NSString *DAIVFSearchRecentCachedVoiceInSandbox(NSString * _Nullable md5H
 
     NSString *bestPath = nil;
     NSDate *bestDate = nil;
-    NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-180.0];
+    NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-300.0];
     NSSet<NSString *> *audioExts = [NSSet setWithArray:@[@"m4a", @"amr", @"aac", @"wav", @"mp3", @"ogg", @"opus", @"aud", @"spx"]];
 
     for (NSString *root in roots) {
         NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
         NSInteger inspected = 0;
         NSString *rel = nil;
-        while ((rel = [en nextObject]) && inspected < 1800) {
+        while ((rel = [en nextObject]) && inspected < 2600) {
             inspected++;
             if ([rel containsString:@"dai_voice_forward_staging"]) continue;
             NSString *low = rel.lowercaseString;
             BOOL matchHint = (md5Hint.length >= 6 && [low containsString:md5Hint.lowercaseString]);
-            BOOL looksVoice = matchHint || ([audioExts containsObject:low.pathExtension] &&
-                                            ([low containsString:@"im"] || [low containsString:@"audio"] || [low containsString:@"voice"] || [low containsString:@"record"]));
-            if (!looksVoice) continue;
+            BOOL extMatch = [audioExts containsObject:low.pathExtension];
+            BOOL dirLooksVoice = ([low containsString:@"im"] || [low containsString:@"audio"] || [low containsString:@"voice"] || [low containsString:@"timx"]);
+            if (!matchHint && !extMatch && !dirLooksVoice) continue;
 
             NSString *full = [root stringByAppendingPathComponent:rel];
             NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+            if ([attrs[NSFileType] isEqualToString:NSFileTypeDirectory]) continue;
             unsigned long long sz = [attrs fileSize];
             if (sz < 400 || sz > 15 * 1024 * 1024) continue;
             if (matchHint) return full;
+
             NSDate *mod = attrs[NSFileModificationDate];
             if (mod && [mod compare:cutoff] == NSOrderedDescending) {
-                if (!bestDate || [mod compare:bestDate] == NSOrderedDescending) {
-                    bestDate = mod;
-                    bestPath = full;
+                if (extMatch || DAIVFFileHasAudioMagicBytes(full)) {
+                    if (!bestDate || [mod compare:bestDate] == NSOrderedDescending) {
+                        bestDate = mod;
+                        bestPath = full;
+                    }
                 }
             }
         }
@@ -568,56 +590,56 @@ static void DAIVFRefreshStagedBarUI(void) {
 
 @end
 
-#pragma mark - Long-Press Voice Menu Injection Helper
+#pragma mark - Long-Press Voice Menu Injection Helper (Class-Name Independent!)
 
-static BOOL DAIVFViewSubtreeContainsVoiceMenuMarker(UIView *v, NSInteger depth) {
-    if (!v || depth > 7) return NO;
-    if ([v isKindOfClass:[UILabel class]]) {
-        NSString *t = ((UILabel *)v).text ?: @"";
-        if ([t isEqualToString:@"转文字"] || [t isEqualToString:@"听筒播放"] || [t isEqualToString:@"扬声器播放"] || [t isEqualToString:@"语音转文字"]) {
-            return YES;
+static UIView *DAIVFFindPopupBubbleContainerFromLabel(UIView *label, UIWindow *win) {
+    UIView *best = label;
+    UIView *cur = label.superview;
+    CGFloat maxW = win.bounds.size.width - 6.0;
+    NSInteger hops = 0;
+    while (cur && cur != win && hops < 10) {
+        CGRect r = [cur convertRect:cur.bounds toView:win];
+        if (r.size.width >= 150.0 && r.size.width <= maxW && r.size.height >= 44.0 && r.size.height <= 360.0) {
+            best = cur;
         }
-    } else if ([v isKindOfClass:[UIButton class]]) {
-        NSString *t = [(UIButton *)v titleForState:UIControlStateNormal] ?: @"";
-        if ([t isEqualToString:@"转文字"] || [t isEqualToString:@"听筒播放"] || [t isEqualToString:@"扬声器播放"] || [t isEqualToString:@"语音转文字"]) {
-            return YES;
-        }
+        cur = cur.superview;
+        hops++;
     }
-    for (UIView *sub in v.subviews) {
-        if (DAIVFViewSubtreeContainsVoiceMenuMarker(sub, depth + 1)) return YES;
-    }
-    return NO;
+    return best;
 }
 
-static void DAIVFMaybeAttachForwardButtonToMenuView(UIView *menuView) {
+static void DAIVFAttachForwardButtonNearVoiceMenuLabel(UILabel *triggerLbl) {
     if (![DAIConfig shared].voiceForwardEnabled) return;
-    if (!menuView || !menuView.window) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!menuView.window || menuView.hidden || menuView.alpha < 0.05) return;
-        if (!DAIVFViewSubtreeContainsVoiceMenuMarker(menuView, 0)) return;
+    if (!triggerLbl || !triggerLbl.window) return;
+    __weak UILabel *wLbl = triggerLbl;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UILabel *lbl = wLbl;
+        if (!lbl || !lbl.window || lbl.hidden || lbl.alpha < 0.05) return;
+        UIWindow *win = lbl.window;
+        UIView *popup = DAIVFFindPopupBubbleContainerFromLabel(lbl, win);
+        CGRect menuRect = [popup convertRect:popup.bounds toView:win];
+        if (CGRectIsEmpty(menuRect) || menuRect.size.width < 40.0) return;
 
-        UIWindow *win = menuView.window;
-        CGRect menuRect = [menuView convertRect:menuView.bounds toView:win];
-        if (CGRectIsEmpty(menuRect) || menuRect.size.width < 60.0) return;
+        gLastMenuContainerClass = NSStringFromClass([popup class]);
 
         if (gActiveMenuForwardBtn) {
             [gActiveMenuForwardBtn removeFromSuperview];
         }
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.11 blue:0.09 alpha:0.96];
+        btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.11 blue:0.09 alpha:0.97];
         [btn setTitle:@"🎙️ 转发语音" forState:UIControlStateNormal];
         [btn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
         btn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5];
-        btn.layer.cornerRadius = 16.0;
+        btn.layer.cornerRadius = 17.0;
         btn.layer.borderWidth = 1.1;
-        btn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.85].CGColor;
+        btn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.88].CGColor;
         btn.layer.shadowColor = [UIColor blackColor].CGColor;
-        btn.layer.shadowOpacity = 0.40;
+        btn.layer.shadowOpacity = 0.42;
         btn.layer.shadowOffset = CGSizeMake(0, 4);
         btn.layer.shadowRadius = 10.0;
         [btn addTarget:[DAIVoiceBarActions shared] action:@selector(menuForwardBtnTapped) forControlEvents:UIControlEventTouchUpInside];
 
-        CGFloat bw = 112.0;
+        CGFloat bw = 116.0;
         CGFloat bh = 34.0;
         CGFloat bx = MAX(14.0, MIN(win.bounds.size.width - bw - 14.0, CGRectGetMidX(menuRect) - bw * 0.5));
         CGFloat by = CGRectGetMinY(menuRect) - bh - 10.0;
@@ -628,7 +650,7 @@ static void DAIVFMaybeAttachForwardButtonToMenuView(UIView *menuView) {
         [win addSubview:btn];
         [win bringSubviewToFront:btn];
         gActiveMenuForwardBtn = btn;
-        gActiveMenuHostView = menuView;
+        gActiveMenuTriggerLabel = lbl;
     });
 }
 
@@ -703,35 +725,86 @@ static void DAIVFInstallHooks(void) {
         }
     }
 
-    // 3. Hook UIView -didMoveToWindow (O(1) fast path: ONLY inspects AWEIM/IESIM *Menu* / *Popup* views)
+    // 1b. Hook AVURLAsset -initWithURL:options: (covers AVPlayer/TTAudioEngine local voice playback!)
     {
-        Class vCls = [UIView class];
-        SEL sMove = @selector(didMoveToWindow);
-        Method m = class_getInstanceMethod(vCls, sMove);
+        Class assetCls = [AVURLAsset class];
+        SEL sAsset = @selector(initWithURL:options:);
+        Method m = class_getInstanceMethod(assetCls, sAsset);
         if (m) {
             __block IMP orig = method_getImplementation(m);
-            IMP repl = imp_implementationWithBlock(^(UIView *selfObj) {
+            IMP repl = imp_implementationWithBlock(^id(id selfObj, NSURL *url, NSDictionary *opts) {
+                id res = orig ? ((id (*)(id, SEL, id, id))orig)(selfObj, sAsset, url, opts) : nil;
+                if ([DAIConfig shared].voiceForwardEnabled && [url isFileURL]) {
+                    NSString *p = url.path ?: @"";
+                    NSString *low = p.lowercaseString;
+                    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+                    if (p.length > 4 && ![p hasPrefix:bundlePath] && ![p containsString:@"dai_voice_forward_staging"] &&
+                        ([low containsString:@"audio"] || [low containsString:@"voice"] || [low containsString:@"im"] || [low hasSuffix:@".amr"] || [low hasSuffix:@".m4a"] || [low hasSuffix:@".ogg"])) {
+                        NSString *snap = DAIVFSnapshotFileToStaging(p, @"last_played_voice");
+                        if (snap.length > 0) {
+                            double dur = DAIVFMeasureAudioDurationSec(snap);
+                            os_unfair_lock_lock(&gVoiceLock);
+                            gLastPlayedAudioPath = snap;
+                            if (dur > 0.1) gLastPlayedAudioDurationSec = dur;
+                            os_unfair_lock_unlock(&gVoiceLock);
+                            DAIVFTrace([NSString stringWithFormat:@"🎧 AVURLAsset捕获语音 (%@ · %.1f秒)", p.lastPathComponent, dur]);
+                        }
+                    }
+                }
+                return res;
+            });
+            IMP actual = DAISafeSwizzle(assetCls, sAsset, NO, '@', "@@", repl);
+            if (actual) { orig = actual; DAIVFLogHook(@"AVURLAsset", @"initWithURL:options:", YES, @"(多引擎音频捕获)"); }
+            else { imp_removeBlock(repl); }
+        }
+    }
+
+    // 3. Hook UILabel -didMoveToWindow (100% class-name independent! Triggers directly on "转文字" / "听筒播放" menu label!)
+    {
+        Class lblCls = [UILabel class];
+        SEL sMove = @selector(didMoveToWindow);
+        Method m = class_getInstanceMethod(lblCls, sMove);
+        if (m) {
+            __block IMP orig = method_getImplementation(m);
+            IMP repl = imp_implementationWithBlock(^(UILabel *selfObj) {
                 if (orig) ((void (*)(id, SEL))orig)(selfObj, sMove);
                 if (![DAIConfig shared].voiceForwardEnabled) return;
-                if (selfObj == gActiveMenuHostView && selfObj.window == nil) {
+                if (selfObj == gActiveMenuTriggerLabel && selfObj.window == nil) {
                     if (gActiveMenuForwardBtn) {
                         [gActiveMenuForwardBtn removeFromSuperview];
                         gActiveMenuForwardBtn = nil;
                     }
-                    gActiveMenuHostView = nil;
+                    gActiveMenuTriggerLabel = nil;
                     return;
                 }
                 if (!selfObj.window) return;
-                const char *cn = object_getClassName(selfObj);
-                if (!cn) return;
-                if ((strncmp(cn, "AWEIM", 5) == 0 || strncmp(cn, "IESIM", 5) == 0) &&
-                    (strstr(cn, "Menu") != NULL || strstr(cn, "Popover") != NULL || strstr(cn, "Popup") != NULL)) {
-                    DAIVFMaybeAttachForwardButtonToMenuView(selfObj);
+                NSString *t = selfObj.text;
+                if (t.length >= 3 && t.length <= 5 &&
+                    ([t isEqualToString:@"转文字"] || [t isEqualToString:@"听筒播放"] || [t isEqualToString:@"扬声器播放"] || [t isEqualToString:@"语音转文字"])) {
+                    DAIVFAttachForwardButtonNearVoiceMenuLabel(selfObj);
                 }
             });
-            IMP actual = DAISafeSwizzle(vCls, sMove, NO, 'v', "", repl);
-            if (actual) { orig = actual; DAIVFLogHook(@"UIView", @"didMoveToWindow", YES, @"(语音长按菜单注入)"); }
+            IMP actual = DAISafeSwizzle(lblCls, sMove, NO, 'v', "", repl);
+            if (actual) { orig = actual; DAIVFLogHook(@"UILabel", @"didMoveToWindow", YES, @"(长按转文字菜单精准锚定)"); }
             else { imp_removeBlock(repl); }
+        }
+        SEL sSetText = @selector(setText:);
+        Method mTxt = class_getInstanceMethod(lblCls, sSetText);
+        if (mTxt) {
+            __block IMP origT = method_getImplementation(mTxt);
+            IMP replT = imp_implementationWithBlock(^(UILabel *selfObj, NSString *text) {
+                if (origT) ((void (*)(id, SEL, id))origT)(selfObj, sSetText, text);
+                if (![DAIConfig shared].voiceForwardEnabled) return;
+                if ([text isKindOfClass:[NSString class]] && text.length >= 3 && text.length <= 5 && selfObj.window != nil) {
+                    if ([text isEqualToString:@"转文字"] || [text isEqualToString:@"听筒播放"] ||
+                        [text isEqualToString:@"扬声器播放"] || [text isEqualToString:@"语音转文字"]) {
+                        DAIVFAttachForwardButtonNearVoiceMenuLabel(selfObj);
+                    }
+                }
+            });
+            IMP actual = DAISafeSwizzle(lblCls, sSetText, NO, 'v', "@", replT);
+            if (actual) { origT = actual; DAIVFLogHook(@"UILabel", @"setText:", YES, @"(复用菜单兜底锚定)"); }
+            else { imp_removeBlock(replT); }
         }
     }
 
@@ -908,7 +981,9 @@ static void DAIVFInstallHooks(void) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"虎渐渐抖音助手 v%@ · 语音转发 40.6.0 自检\n", [DAIConfig pluginVersion]];
     [out appendString:@"====================================\n"];
-    [out appendFormat:@"语音转发开关：%@\n", [DAIConfig shared].voiceForwardEnabled ? @"开" : @"关"];
+    [out appendFormat:@"语音转发开关：%@ · 菜单容器：%@\n",
+     [DAIConfig shared].voiceForwardEnabled ? @"开" : @"关",
+     gLastMenuContainerClass ?: @"尚未长按语音"];
     [out appendFormat:@"当前暂存语音：%@ (%.1f秒) · 最近录音替换：%@\n",
      gStagedVoiceFilePath ? gStagedVoiceFilePath.lastPathComponent : @"无",
      gStagedVoiceRealDurationSec,
