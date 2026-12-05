@@ -214,8 +214,19 @@ static DAIWorkDetailSnapshot *DAIWExtractFromContext(DAIVideoContext *ctx) {
     return s;
 }
 
-static long long DAIWExtractPlayCountFromDictDeep(NSDictionary *dict, NSInteger depth) {
-    if (![dict isKindOfClass:[NSDictionary class]] || depth > 5) return 0;
+static NSString * const kDAITikHubDashboardURL = @"https://user.tikhub.io";
+
+static long long DAIWExtractPlayCountFromObjDeep(id obj, NSInteger depth) {
+    if (!obj || depth > 6) return 0;
+    if ([obj isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)obj) {
+            long long found = DAIWExtractPlayCountFromObjDeep(item, depth + 1);
+            if (found > 0) return found;
+        }
+        return 0;
+    }
+    if (![obj isKindOfClass:[NSDictionary class]]) return 0;
+    NSDictionary *dict = (NSDictionary *)obj;
     for (NSString *k in @[@"play_count_exact", @"play_count", @"playCount", @"play_count_fuzzy", @"view_count", @"views"]) {
         id v = dict[k];
         if ([v isKindOfClass:[NSNumber class]] && [v longLongValue] > 0) return [v longLongValue];
@@ -225,20 +236,121 @@ static long long DAIWExtractPlayCountFromDictDeep(NSDictionary *dict, NSInteger 
             if (parsed > 0) return parsed;
         }
     }
-    for (NSString *subKey in @[@"statistics", @"data", @"result", @"aweme_detail", @"video_info", @"item"]) {
+    for (NSString *subKey in @[@"statistics_list", @"statistics", @"data", @"result", @"aweme_detail", @"aweme_list", @"video_info", @"item"]) {
         id sub = dict[subKey];
-        if ([sub isKindOfClass:[NSDictionary class]]) {
-            long long found = DAIWExtractPlayCountFromDictDeep((NSDictionary *)sub, depth + 1);
+        if (sub) {
+            long long found = DAIWExtractPlayCountFromObjDeep(sub, depth + 1);
             if (found > 0) return found;
         }
     }
     return 0;
 }
 
+static void DAIWQueryParserURLsSequentially(NSArray<NSString *> *urlList,
+                                            NSUInteger index,
+                                            NSString *rawKey,
+                                            NSString *apiKeyHeaderVal,
+                                            BOOL isTikHubMode,
+                                            DAIWorkDetailSnapshot *snap,
+                                            void (^completion)(BOOL updated, NSString * _Nullable note)) {
+    if (index >= urlList.count) {
+        snap.playCountResolvedFromDetail = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(NO, isTikHubMode ? @"TikHub 暂未返回播放量（请检查 Key 或额度）" : @"解析接口未返回播放量");
+        });
+        return;
+    }
+
+    NSURL *reqURL = [NSURL URLWithString:urlList[index]];
+    if (!reqURL) {
+        DAIWQueryParserURLsSequentially(urlList, index + 1, rawKey, apiKeyHeaderVal, isTikHubMode, snap, completion);
+        return;
+    }
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
+    req.timeoutInterval = 12.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    if (rawKey.length > 0) {
+        [req setValue:apiKeyHeaderVal forHTTPHeaderField:@"Authorization"];
+        if (!isTikHubMode) {
+            [req setValue:rawKey forHTTPHeaderField:@"X-API-Key"];
+        }
+    }
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.protocolClasses = @[];
+    cfg.timeoutIntervalForRequest = 12.0;
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+
+    [[sess dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        [sess finishTasksAndInvalidate];
+        BOOL changed = NO;
+        NSString *errNote = nil;
+        NSInteger statusCode = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+
+        if (!err && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *root = (NSDictionary *)obj;
+                long long pc = DAIWExtractPlayCountFromObjDeep(root, 0);
+                if (pc > 0) {
+                    snap.playCount = pc;
+                    snap.playCountSourceHint = isTikHubMode ? @"TikHub 精确" : @"解析接口";
+                    changed = YES;
+                }
+                // Also inspect nested payload or statistics_list[0] for IP / stats enrichment
+                NSDictionary *payload = root;
+                for (NSString *k in @[@"data", @"result", @"aweme_detail", @"video_info", @"item"]) {
+                    if ([payload[k] isKindOfClass:[NSDictionary class]]) {
+                        payload = payload[k];
+                    }
+                }
+                NSDictionary *st = nil;
+                if ([payload[@"statistics_list"] isKindOfClass:[NSArray class]] && ((NSArray *)payload[@"statistics_list"]).count > 0 && [((NSArray *)payload[@"statistics_list"]).firstObject isKindOfClass:[NSDictionary class]]) {
+                    st = ((NSArray *)payload[@"statistics_list"]).firstObject;
+                } else if ([payload[@"statistics"] isKindOfClass:[NSDictionary class]]) {
+                    st = payload[@"statistics"];
+                } else {
+                    st = payload;
+                }
+                if ([st isKindOfClass:[NSDictionary class]]) {
+                    long long dc = DAIWLong(st[@"digg_count"] ?: st[@"diggCount"]);
+                    long long cc = DAIWLong(st[@"comment_count"] ?: st[@"commentCount"]);
+                    long long colc = DAIWLong(st[@"collect_count"] ?: st[@"collectCount"]);
+                    long long sc = DAIWLong(st[@"share_count"] ?: st[@"shareCount"]);
+                    long long dlc = DAIWLong(st[@"download_count"] ?: st[@"downloadCount"]);
+                    if (dc > snap.diggCount) { snap.diggCount = dc; changed = YES; }
+                    if (cc > snap.commentCount) { snap.commentCount = cc; changed = YES; }
+                    if (colc > snap.collectCount) { snap.collectCount = colc; changed = YES; }
+                    if (sc > snap.shareCount) { snap.shareCount = sc; changed = YES; }
+                    if (dlc > snap.downloadCount) { snap.downloadCount = dlc; changed = YES; }
+                }
+                if (snap.ipLocation.length == 0) {
+                    NSString *ip = DAIWCleanIPLocation(DAIWStr(payload[@"ip_location"] ?: payload[@"ip_attribution"] ?: payload[@"ip"] ?: payload[@"ip_label"]));
+                    if (ip.length > 0) { snap.ipLocation = ip; changed = YES; }
+                }
+                if (statusCode == 401 || statusCode == 403) {
+                    errNote = @"API Key 无效或余额不足（401/403）";
+                }
+            }
+        }
+
+        if (snap.playCount > 0 || errNote.length > 0) {
+            snap.playCountResolvedFromDetail = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) completion(changed, errNote);
+            });
+            return;
+        }
+        // Try next fallback URL (e.g. TikHub .dev mirror or fetch_one_video)
+        DAIWQueryParserURLsSequentially(urlList, index + 1, rawKey, apiKeyHeaderVal, isTikHubMode, snap, completion);
+    }] resume];
+}
+
 static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *snap, void (^completion)(BOOL updated, NSString * _Nullable note)) {
     NSString *endpoint = [[DAIConfig shared].workParserEndpoint stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *apiKey = [[DAIConfig shared].workParserApiKey stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!snap || snap.itemID.length == 0 || endpoint.length == 0) {
+    if (!snap || snap.itemID.length == 0 || (endpoint.length == 0 && apiKey.length == 0)) {
         if (completion) completion(NO, nil);
         return;
     }
@@ -251,6 +363,20 @@ static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *s
         rawKey = [[rawKey substringFromIndex:7] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     }
     NSString *encodedKey = [rawKey stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: rawKey;
+    NSString *authVal = (apiKey.length > 7 && [[apiKey substringToIndex:7].lowercaseString isEqualToString:@"bearer "])
+        ? apiKey
+        : [NSString stringWithFormat:@"Bearer %@", rawKey];
+
+    // Built-in TikHub single-key mode when endpoint is empty and API Key is provided!
+    if (endpoint.length == 0 && rawKey.length > 0) {
+        NSArray<NSString *> *tikhubURLs = @[
+            [NSString stringWithFormat:@"https://api.tikhub.io/api/v1/douyin/app/v3/fetch_video_statistics?aweme_ids=%@", snap.itemID],
+            [NSString stringWithFormat:@"https://api.tikhub.dev/api/v1/douyin/app/v3/fetch_video_statistics?aweme_ids=%@", snap.itemID],
+            [NSString stringWithFormat:@"https://api.tikhub.io/api/v1/douyin/app/v3/fetch_one_video?aweme_id=%@", snap.itemID]
+        ];
+        DAIWQueryParserURLsSequentially(tikhubURLs, 0, rawKey, authVal, YES, snap, completion);
+        return;
+    }
 
     NSString *reqURLStr = endpoint;
     BOOL hasUrlPlaceholder = ([reqURLStr containsString:@"{url}"] || [reqURLStr containsString:@"{aweme_id}"]);
@@ -277,78 +403,7 @@ static void DAIWEnrichSnapshotViaExternalParserEndpoint(DAIWorkDetailSnapshot *s
         }
     }
 
-    NSURL *reqURL = [NSURL URLWithString:reqURLStr];
-    if (!reqURL) {
-        if (completion) completion(NO, @"解析接口 URL 格式有误");
-        return;
-    }
-
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
-    req.timeoutInterval = 12.0;
-    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    if (rawKey.length > 0) {
-        NSString *authVal = (apiKey.length > 7 && [[apiKey substringToIndex:7].lowercaseString isEqualToString:@"bearer "])
-            ? apiKey
-            : [NSString stringWithFormat:@"Bearer %@", rawKey];
-        [req setValue:authVal forHTTPHeaderField:@"Authorization"];
-        [req setValue:rawKey forHTTPHeaderField:@"X-API-Key"];
-    }
-
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.protocolClasses = @[];
-    cfg.timeoutIntervalForRequest = 12.0;
-    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
-
-    [[sess dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        [sess finishTasksAndInvalidate];
-        BOOL changed = NO;
-        NSString *note = nil;
-        if (!err && data.length > 0) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([obj isKindOfClass:[NSDictionary class]]) {
-                NSDictionary *root = (NSDictionary *)obj;
-                long long pc = DAIWExtractPlayCountFromDictDeep(root, 0);
-                if (pc > 0) {
-                    snap.playCount = pc;
-                    snap.playCountSourceHint = @"解析接口";
-                    changed = YES;
-                }
-                // Also inspect nested payload for IP / stats enrichment
-                NSDictionary *payload = root;
-                for (NSString *k in @[@"data", @"result", @"aweme_detail", @"video_info", @"item"]) {
-                    if ([payload[k] isKindOfClass:[NSDictionary class]]) {
-                        payload = payload[k];
-                    }
-                }
-                NSDictionary *st = [payload[@"statistics"] isKindOfClass:[NSDictionary class]] ? payload[@"statistics"] : payload;
-                if ([st isKindOfClass:[NSDictionary class]]) {
-                    long long dc = DAIWLong(st[@"digg_count"] ?: st[@"diggCount"]);
-                    long long cc = DAIWLong(st[@"comment_count"] ?: st[@"commentCount"]);
-                    long long colc = DAIWLong(st[@"collect_count"] ?: st[@"collectCount"]);
-                    long long sc = DAIWLong(st[@"share_count"] ?: st[@"shareCount"]);
-                    long long dlc = DAIWLong(st[@"download_count"] ?: st[@"downloadCount"]);
-                    if (dc > snap.diggCount) { snap.diggCount = dc; changed = YES; }
-                    if (cc > snap.commentCount) { snap.commentCount = cc; changed = YES; }
-                    if (colc > snap.collectCount) { snap.collectCount = colc; changed = YES; }
-                    if (sc > snap.shareCount) { snap.shareCount = sc; changed = YES; }
-                    if (dlc > snap.downloadCount) { snap.downloadCount = dlc; changed = YES; }
-                }
-                if (snap.ipLocation.length == 0) {
-                    NSString *ip = DAIWCleanIPLocation(DAIWStr(payload[@"ip_location"] ?: payload[@"ip_attribution"] ?: payload[@"ip"] ?: payload[@"ip_label"]));
-                    if (ip.length > 0) { snap.ipLocation = ip; changed = YES; }
-                }
-                if (!changed) note = @"解析接口未返回播放量字段";
-            } else {
-                note = @"解析接口返回非 JSON";
-            }
-        } else {
-            note = @"外部解析接口请求超时或失败";
-        }
-        snap.playCountResolvedFromDetail = YES;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (completion) completion(changed, note);
-        });
-    }] resume];
+    DAIWQueryParserURLsSequentially(@[reqURLStr], 0, rawKey, authVal, NO, snap, completion);
 }
 
 #pragma mark - Enrich Missing PlayCount / Detail via Native Signed AWENetworkService
@@ -501,17 +556,19 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     }
 
     NSString *extEndpoint = [DAIConfig shared].workParserEndpoint;
+    NSString *extKey = [DAIConfig shared].workParserApiKey;
+    BOOL hasExtParser = (extEndpoint.length > 0 || extKey.length > 0);
     __weak typeof(self) weakSelf = self;
 
-    // 1. If user configured a custom external parser endpoint (Scheme A), query it for exact playCount!
-    if (extEndpoint.length > 0 && self.snap.playCount <= 0) {
+    // 1. If user configured a TikHub API Key (single-key mode) or custom external parser endpoint, query it for exact playCount!
+    if (hasExtParser && self.snap.playCount <= 0) {
         self.snap.playCountResolvedFromDetail = NO;
         [self bindSnapshotToUI];
         DAIWEnrichSnapshotViaExternalParserEndpoint(self.snap, ^(BOOL updated, NSString * _Nullable note) {
             if (!weakSelf) return;
             [weakSelf bindSnapshotToUI];
             if (updated) {
-                [weakSelf showInlineToast:@"✅ 已通过解析接口获取到精确播放量"];
+                [weakSelf showInlineToast:@"✅ 已获取到真实精确播放量"];
             } else if (note.length > 0) {
                 [weakSelf showInlineToast:note];
             }
@@ -522,12 +579,12 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     if (self.snap.playCount <= 0 || self.snap.ipLocation.length == 0 || self.snap.secUID.length == 0) {
         DAIWEnrichSnapshotViaNativeDetailAPI(self.snap, ^(BOOL updated) {
             if (!weakSelf) return;
-            if (extEndpoint.length == 0) {
+            if (!hasExtParser) {
                 weakSelf.snap.playCountResolvedFromDetail = YES;
             }
             [weakSelf bindSnapshotToUI];
         });
-    } else if (extEndpoint.length == 0) {
+    } else if (!hasExtParser) {
         self.snap.playCountResolvedFromDetail = YES;
         [self bindSnapshotToUI];
     }
@@ -954,9 +1011,9 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
     } else if (!s.playCountResolvedFromDetail) {
         self.playValLabel.text = @"查询中…";
         self.playSubLabel.text = @"";
-    } else if ([DAIConfig shared].workParserEndpoint.length == 0) {
-        self.playValLabel.text = @"需配接口";
-        self.playSubLabel.text = @"点底部配解析";
+    } else if ([DAIConfig shared].workParserEndpoint.length == 0 && [DAIConfig shared].workParserApiKey.length == 0) {
+        self.playValLabel.text = @"需配 Key";
+        self.playSubLabel.text = @"点底部填 Key";
     } else {
         self.playValLabel.text = @"未返回";
         self.playSubLabel.text = @"官方隐藏";
@@ -964,9 +1021,14 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
 
     NSString *ep = [DAIConfig shared].workParserEndpoint;
     NSString *ek = [DAIConfig shared].workParserApiKey;
-    NSString *epTitle = (ep.length > 0)
-        ? (ek.length > 0 ? @"⚙ 已配置解析接口与 Key（点此修改 / 重查播放量）" : @"⚙ 已配置外部解析接口（点此修改 / 重查播放量）")
-        : @"⚙ 配置外部解析接口（可选填 API Key 查精确播放量）";
+    NSString *epTitle = nil;
+    if (ep.length == 0 && ek.length > 0) {
+        epTitle = @"🔑 已启用 TikHub 单 Key 查播放量（点此修改 / 重查）";
+    } else if (ep.length > 0) {
+        epTitle = @"⚙ 已配置自定义解析接口（点此修改 / 重查）";
+    } else {
+        epTitle = @"🔑 填 1 个 TikHub Key 查精确播放量（点此配置 / 获取 Key）";
+    }
     [self.parserEndpointBtn setTitle:epTitle forState:UIControlStateNormal];
     self.diggValLabel.text = [NSString stringWithFormat:@"%lld", s.diggCount];
     self.commentValLabel.text = [NSString stringWithFormat:@"%lld", s.commentCount];
@@ -1135,37 +1197,41 @@ static void DAIWEnrichSnapshotViaNativeDetailAPI(DAIWorkDetailSnapshot *snap, vo
 }
 
 - (void)handleConfigureParserEndpoint {
-    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"配置外部作品解析接口"
-                                                                message:@"抖音官方手机端不向非作者下发播放量。填入第三方或自建解析接口地址（如 https://example.com/api?url= ，亦支持 {url}/{aweme_id}/{key} 占位符）即可自动查询精确播放量；如需鉴权可在下方选填 API Key（自动附带 Bearer 与 X-API-Key 请求头）。"
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"精确播放量 · 解析接口配置"
+                                                                message:@"只需填入 1 个 TikHub API Key 即可自动查真实播放量（内置官方 + 国内镜像双线路，接口 URL 留空即可）。\n\n如需使用自建/其他第三方接口，也可在第二栏填写自定义 URL。"
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"解析接口 URL（如 https://example.com/api?url=）";
+        tf.placeholder = @"TikHub API Key（只填此项即可查播放量）";
+        tf.text = [DAIConfig shared].workParserApiKey;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"自定义接口 URL（选填，留空默认用 TikHub）";
         tf.text = [DAIConfig shared].workParserEndpoint;
         tf.keyboardType = UIKeyboardTypeURL;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
-    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"API Key（可选，留空表示免 Key 接口）";
-        tf.text = [DAIConfig shared].workParserApiKey;
-        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
-    [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [al addAction:[UIAlertAction actionWithTitle:@"清空配置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [DAIConfig shared].workParserEndpoint = @"";
-        [DAIConfig shared].workParserApiKey = @"";
-        [self bindSnapshotToUI];
-        [self showInlineToast:@"已清空外部解析接口与 Key"];
+    [al addAction:[UIAlertAction actionWithTitle:@"🔑 获取 TikHub Key（打开官网）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSURL *u = [NSURL URLWithString:kDAITikHubDashboardURL];
+        if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
     }]];
     [al addAction:[UIAlertAction actionWithTitle:@"保存并立即查询" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *u = al.textFields.count > 0 ? (al.textFields[0].text ?: @"") : @"";
-        NSString *k = al.textFields.count > 1 ? (al.textFields[1].text ?: @"") : @"";
-        [DAIConfig shared].workParserEndpoint = u;
+        NSString *k = al.textFields.count > 0 ? (al.textFields[0].text ?: @"") : @"";
+        NSString *u = al.textFields.count > 1 ? (al.textFields[1].text ?: @"") : @"";
         [DAIConfig shared].workParserApiKey = k;
+        [DAIConfig shared].workParserEndpoint = u;
         self.snap.playCount = 0;
         self.snap.playCountResolvedFromDetail = NO;
         [self bindSnapshotToUI];
         [self runEnrichmentPipeline];
     }]];
+    [al addAction:[UIAlertAction actionWithTitle:@"清空配置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [DAIConfig shared].workParserEndpoint = @"";
+        [DAIConfig shared].workParserApiKey = @"";
+        [self bindSnapshotToUI];
+        [self showInlineToast:@"已清空播放量接口配置"];
+    }]];
+    [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:al animated:YES completion:nil];
 }
 

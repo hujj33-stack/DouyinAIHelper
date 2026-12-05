@@ -1911,8 +1911,16 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         cell.textLabel.text = @"解析接口";
         BOOL hasEp = ([DAIConfig shared].workParserEndpoint.length > 0);
         BOOL hasKey = ([DAIConfig shared].workParserApiKey.length > 0);
-        cell.detailTextLabel.text = hasEp ? (hasKey ? @"已配置（含 Key）" : @"已配置") : @"未配置";
-        cell.detailTextLabel.textColor = hasEp ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
+        if (!hasEp && hasKey) {
+            cell.detailTextLabel.text = @"TikHub 已配置";
+            cell.detailTextLabel.textColor = [DAITheme emeraldAccent];
+        } else if (hasEp) {
+            cell.detailTextLabel.text = hasKey ? @"自定义（含 Key）" : @"自定义已配置";
+            cell.detailTextLabel.textColor = [DAITheme emeraldAccent];
+        } else {
+            cell.detailTextLabel.text = @"填 1 个 Key 查播放量";
+            cell.detailTextLabel.textColor = [DAITheme secondaryText];
+        }
         cell.imageView.image = DAISymbolImage(@"link.circle.fill", [DAITheme amberAccent]);
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"使用说明";
@@ -1969,31 +1977,35 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     }
 
     if (indexPath.row == 0) {
-        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"自定义作品解析接口"
-                                                                    message:@"用于「作品详细数据」查询非本人视频的精确播放量。支持填第三方或自建解析 URL（如 https://example.com/api?url= ，亦支持 {url}/{aweme_id}/{key} 占位符），如需鉴权可同时选填 API Key（自动附带 Bearer 与 X-API-Key 请求头）。留空则仅使用本地数据。"
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"精确播放量 · 解析接口配置"
+                                                                    message:@"只需填入 1 个 TikHub API Key 即可查询任意视频真实播放量（内置官方 + 国内镜像双线路，下方接口 URL 留空即可）。\n\n点「获取 TikHub Key」可直接跳转官网注册获取；如需用自建接口可在第二栏填写自定义 URL。"
                                                              preferredStyle:UIAlertControllerStyleAlert];
         [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.placeholder = @"解析接口 URL（如 https://example.com/api?url=）";
+            tf.placeholder = @"TikHub API Key（只填此项即可查播放量）";
+            tf.text = [DAIConfig shared].workParserApiKey;
+            tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        }];
+        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"自定义接口 URL（选填，留空默认用 TikHub）";
             tf.text = [DAIConfig shared].workParserEndpoint;
             tf.keyboardType = UIKeyboardTypeURL;
             tf.clearButtonMode = UITextFieldViewModeWhileEditing;
         }];
-        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.placeholder = @"API Key（可选，留空表示免 Key 接口）";
-            tf.text = [DAIConfig shared].workParserApiKey;
-            tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-        }];
-        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [al addAction:[UIAlertAction actionWithTitle:@"🔑 获取 TikHub Key（打开官网）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            NSURL *u = [NSURL URLWithString:@"https://user.tikhub.io"];
+            if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+        }]];
+        [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [DAIConfig shared].workParserApiKey = al.textFields.count > 0 ? (al.textFields[0].text ?: @"") : @"";
+            [DAIConfig shared].workParserEndpoint = al.textFields.count > 1 ? (al.textFields[1].text ?: @"") : @"";
+            [self.tableView reloadData];
+        }]];
         [al addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             [DAIConfig shared].workParserEndpoint = @"";
             [DAIConfig shared].workParserApiKey = @"";
             [self.tableView reloadData];
         }]];
-        [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [DAIConfig shared].workParserEndpoint = al.textFields.count > 0 ? (al.textFields[0].text ?: @"") : @"";
-            [DAIConfig shared].workParserApiKey = al.textFields.count > 1 ? (al.textFields[1].text ?: @"") : @"";
-            [self.tableView reloadData];
-        }]];
+        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:al animated:YES completion:nil];
     } else if (indexPath.row == 1) {
         [self.navigationController pushViewController:[[DAIUsageGuideViewController alloc] init] animated:YES];
