@@ -1557,7 +1557,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"虎渐渐抖音助手已在抖音 40.6.0 测试通过，其他版本可能存在兼容性差异。";
+    if (section == 0) return @"本插件基于 DYYY 开源项目进行开发与拓展，完全免费开源；已在抖音 40.6.0 测试通过，其他版本可能存在兼容性差异。";
     return nil;
 }
 

@@ -96,7 +96,7 @@ static BOOL gNoticeShowing = NO;
 
     // Red notice
     UILabel *redLabel = [[UILabel alloc] init];
-    redLabel.text = @"【免责声明】本插件完全免费开源，仅供个人学习、技术研究与正当娱乐使用，严禁倒卖、二次收费或用于任何违法违规用途。";
+    redLabel.text = @"【免责与开源声明】本插件基于 DYYY 开源项目进行开发与拓展，完全免费开源，仅供个人学习、技术研究与正当娱乐使用，严禁倒卖、二次收费或用于任何违法违规用途。";
     redLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
     redLabel.textColor = dangerRed;
     redLabel.numberOfLines = 0;
@@ -119,7 +119,7 @@ static BOOL gNoticeShowing = NO;
     [stack setCustomSpacing:6.0 afterView:verTitle];
 
     UILabel *body2 = [self bodyLabelWithText:
-        @"已在抖音 40.6.0 版本测试使用，其他版本可能存在兼容性差异。如遇异常，请先关闭相关功能或在设置中使用「运行时探测」排查。"];
+        @"已在抖音 40.6.0 版本测试使用，其他版本可能存在兼容性差异。如遇异常，请先关闭相关功能或在设置中使用「运行诊断」排查。"];
     [stack addArrangedSubview:body2];
     [stack setCustomSpacing:14.0 afterView:body2];
 
