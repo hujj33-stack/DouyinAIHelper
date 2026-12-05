@@ -14,13 +14,16 @@ static BOOL gVideoMetaInstalled = NO;
 static os_unfair_lock gVideoMetaLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSString *> *gVideoMetaHookLogs = nil;
 static NSHashTable<UIViewController *> *gActiveInteractionVCs = nil;
+static NSHashTable<id> *gActiveTimestampElements = nil;
 static __weak id gLastRenderedAwemeModel = nil;
+static const char kDAIAssocTapAttachedKey = 0;
 
 static void DAIVMInitOnce(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gVideoMetaHookLogs = [NSMutableArray array];
         gActiveInteractionVCs = [NSHashTable weakObjectsHashTable];
+        gActiveTimestampElements = [NSHashTable weakObjectsHashTable];
     });
 }
 
@@ -446,9 +449,10 @@ static UIView *DAIVMFindBottomLeftContainerInVC(UIViewController *vc, UIView *ro
         visited++;
         if (cur != root && !cur.hidden && cur.alpha > 0.05 && cur.tag != kDAIVideoMetaLabelTag) {
             const char *cn = object_getClassName(cur);
-            if (cn && (strstr(cn, "LeftContainer") != NULL || strstr(cn, "LeftElement") != NULL || strstr(cn, "BottomLeft") != NULL)) {
+            if (cn && (strstr(cn, "AWEElementStackView") != NULL || strstr(cn, "LeftContainer") != NULL ||
+                       strstr(cn, "LeftElement") != NULL || strstr(cn, "BottomLeft") != NULL)) {
                 CGRect r = [cur convertRect:cur.bounds toView:root];
-                if (r.size.width >= 60.0 && r.size.width < rootW * 0.90 && CGRectGetMaxY(r) > rootH * 0.55) {
+                if (r.origin.x <= 32.0 && r.size.width >= 60.0 && r.size.width < rootW * 0.90 && CGRectGetMaxY(r) > rootH * 0.55) {
                     bestNamed = cur;
                     break;
                 }
@@ -525,6 +529,94 @@ static void DAIVMRestoreLiftedContainerIfNeeded(UIViewController *vc) {
     }
 }
 
+static void DAIVMApplyOurTypographyToLabel(UILabel *lbl) {
+    if (!lbl) return;
+    lbl.backgroundColor = [UIColor clearColor];
+    lbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+    lbl.textColor = [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.68];
+    lbl.numberOfLines = 1;
+    lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    lbl.layer.shadowColor = [UIColor blackColor].CGColor;
+    lbl.layer.shadowOffset = CGSizeMake(0.0, 0.8);
+    lbl.layer.shadowRadius = 1.6;
+    lbl.layer.shadowOpacity = 0.58;
+    lbl.layer.masksToBounds = NO;
+    lbl.userInteractionEnabled = YES;
+    if (![objc_getAssociatedObject(lbl, &kDAIAssocTapAttachedKey) boolValue]) {
+        objc_setAssociatedObject(lbl, &kDAIAssocTapAttachedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:[DAIVideoMetaTapHandler shared] action:@selector(handleLabelTap:)];
+        [lbl addGestureRecognizer:tap];
+    }
+}
+
+static UILabel *DAIVMFindTimestampLabelInElement(id elem) {
+    if (!elem) return nil;
+    id tl = DAIVMKVC(elem, @"timestampLabel") ?: DAIVMKVC(elem, @"timeLabel") ?: DAIVMKVC(elem, @"label");
+    if ([tl isKindOfClass:[UILabel class]]) return (UILabel *)tl;
+    UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : (DAIVMKVC(elem, @"view"));
+    if ([v isKindOfClass:[UIView class]]) {
+        for (UIView *sub in v.subviews) {
+            if ([sub isKindOfClass:[UILabel class]]) return (UILabel *)sub;
+            for (UIView *sub2 in sub.subviews) {
+                if ([sub2 isKindOfClass:[UILabel class]]) return (UILabel *)sub2;
+            }
+        }
+    }
+    return nil;
+}
+
+static BOOL DAIVMApplyNativeTimestampElement(id elem) {
+    if (!elem) return NO;
+    DAIVMInitOnce();
+    [gActiveTimestampElements addObject:elem];
+    UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : DAIVMKVC(elem, @"view");
+    UILabel *lbl = DAIVMFindTimestampLabelInElement(elem);
+
+    if (![DAIConfig shared].videoMetaLabelEnabled) {
+        if ([v isKindOfClass:[UIView class]]) v.hidden = YES;
+        return NO;
+    }
+
+    id model = DAIVMKVC(elem, @"model") ?: DAIVMKVC(elem, @"data") ?: DAIVMKVC(elem, @"awemeModel");
+    if (!model) {
+        id ctx = DAIVMKVC(elem, @"context") ?: DAIVMKVC(elem, @"pageContext");
+        model = DAIVMKVC(ctx, @"model") ?: DAIVMKVC(ctx, @"awemeModel");
+    }
+    if (!model || [DAIVMKVC(model, @"isLive") boolValue] || DAIVMKVC(model, @"liveRoom") != nil) return NO;
+
+    NSString *formatted = [DAIVideoMetaLabel formattedMetaTextForAwemeModel:model];
+    if (formatted.length == 0) return NO;
+    gLastRenderedAwemeModel = model;
+
+    if ([v isKindOfClass:[UIView class]]) {
+        v.hidden = NO;
+        v.alpha = 1.0;
+    }
+    if (lbl) {
+        DAIVMApplyOurTypographyToLabel(lbl);
+        lbl.text = formatted;
+        lbl.hidden = NO;
+        lbl.alpha = 1.0;
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL DAIVMViewHasVisibleNativeTimestampElement(UIView *root) {
+    if (!root) return NO;
+    DAIVMInitOnce();
+    for (id elem in gActiveTimestampElements.allObjects) {
+        UIView *v = [elem isKindOfClass:[UIViewController class]] ? ((UIViewController *)elem).viewIfLoaded : DAIVMKVC(elem, @"view");
+        if ([v isKindOfClass:[UIView class]] && [v isDescendantOfView:root] && !v.hidden && v.alpha > 0.05 && v.bounds.size.height > 4.0) {
+            UILabel *tl = DAIVMFindTimestampLabelInElement(elem);
+            if (tl && !tl.hidden && tl.text.length >= 10) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded || !vc.view) return;
     UIView *root = vc.view;
@@ -532,6 +624,14 @@ static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
 
     DAIConfig *cfg = [DAIConfig shared];
     if (!cfg.videoMetaLabelEnabled) {
+        metaLbl.hidden = YES;
+        DAIVMRestoreLiftedContainerIfNeeded(vc);
+        return;
+    }
+
+    // If Douyin's own native AWEPlayInteractionTimestampElement is visibly rendered in this cell,
+    // let it own the native AWEElementStackView slot cleanly (zero duplicate labels!)
+    if (DAIVMViewHasVisibleNativeTimestampElement(root)) {
         metaLbl.hidden = YES;
         DAIVMRestoreLiftedContainerIfNeeded(vc);
         return;
@@ -563,23 +663,10 @@ static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
     if (!metaLbl || ![metaLbl isKindOfClass:[UILabel class]]) {
         metaLbl = [[UILabel alloc] init];
         metaLbl.tag = kDAIVideoMetaLabelTag;
-        metaLbl.backgroundColor = [UIColor clearColor];
-        metaLbl.textColor = [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.68];
-        metaLbl.numberOfLines = 1;
-        metaLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        metaLbl.layer.shadowColor = [UIColor blackColor].CGColor;
-        metaLbl.layer.shadowOffset = CGSizeMake(0.0, 0.8);
-        metaLbl.layer.shadowRadius = 1.6;
-        metaLbl.layer.shadowOpacity = 0.58;
-        metaLbl.layer.masksToBounds = NO;
-        metaLbl.userInteractionEnabled = YES;
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:[DAIVideoMetaTapHandler shared] action:@selector(handleLabelTap:)];
-        [metaLbl addGestureRecognizer:tap];
         [root addSubview:metaLbl];
     }
 
-    CGFloat fontSize = cfg.videoMetaFontSize;
-    metaLbl.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightRegular];
+    DAIVMApplyOurTypographyToLabel(metaLbl);
     metaLbl.text = formatted;
     metaLbl.hidden = NO;
 
@@ -587,11 +674,10 @@ static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
     CGFloat rootH = root.bounds.size.height;
     if (rootW < 100.0 || rootH < 200.0) return;
 
-    CGFloat labelH = ceil(fontSize + 5.0);
-    CGFloat liftPt = ceil(fontSize + 10.0); // ~22pt upward shift for @author + caption container!
+    CGFloat labelH = 17.0;
+    CGFloat liftPt = 22.0; // Fixed upward shift for @author + caption container
     CGFloat safeBottom = root.safeAreaInsets.bottom;
 
-    // 1. Find bottom-left container (@author + caption + [弹]) and shift it cleanly UP by liftPt
     UIView *leftContainer = DAIVMFindBottomLeftContainerInVC(vc, root);
     CGFloat fixedSlotBottomY = 0;
     CGFloat leftX = 12.0;
@@ -601,22 +687,18 @@ static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
         if (prevLifted && prevLifted != leftContainer) {
             prevLifted.transform = CGAffineTransformIdentity;
         }
-        // Compute untransformed bottom edge (right above the bottom progress bar!)
         fixedSlotBottomY = DAIVMUntransformedMaxYInRoot(leftContainer, root);
         CGRect r = [leftContainer convertRect:leftContainer.bounds toView:root];
         leftX = MAX(10.0, MIN(18.0, r.origin.x > 4.0 ? r.origin.x : 12.0));
-        // Nudge @author + caption cleanly upward to open the fixed time/IP slot below!
         leftContainer.transform = CGAffineTransformMakeTranslation(0.0, -liftPt);
         objc_setAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey, leftContainer, OBJC_ASSOCIATION_ASSIGN);
     }
 
-    // 2. Pin time + IP strictly to the FIXED slot right above the bottom progress bar!
     CGFloat rightSafe = 96.0;
     CGFloat labelW = MAX(120.0, rootW - leftX - rightSafe);
-    CGFloat baseY = (fixedSlotBottomY > rootH * 0.50 && fixedSlotBottomY < rootH - 12.0)
+    CGFloat finalY = (fixedSlotBottomY > rootH * 0.50 && fixedSlotBottomY < rootH - 12.0)
         ? (fixedSlotBottomY - labelH + 2.0)
         : (rootH - safeBottom - 62.0);
-    CGFloat finalY = baseY + cfg.videoMetaVerticalOffset;
     finalY = MAX(rootH * 0.45, MIN(rootH - MAX(20.0, safeBottom + 4.0) - labelH, finalY));
 
     metaLbl.frame = CGRectMake(leftX, finalY, labelW, labelH);
@@ -680,54 +762,30 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
     }
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) return @"显示开关";
-    if (section == 1) return @"排版微调（实时生效）";
-    return @"40.6.0 原始字段校准";
+    return section == 0 ? @"显示开关" : @"40.6.0 原始字段校准";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"紧贴视频文案下方以无边框柔和浅灰白文字显示精确到秒的发布时间与 IP 属地/定位（内置全国省市区 adcode 映射表，零额外联网）；轻点该行可一键复制。";
-    if (section == 1) return @"字体大小默认 12pt；垂直间距负值向上移、正值向下移，调整后返回播放页立即生效。";
+    if (section == 0) return @"固定显示在底部进度条正上方，自动上移作者名与文案；无边框柔和浅灰白字体，精确到秒（YYYY-MM-DD HH:mm:ss）+ IP 属地/省市区定位（内置全国 adcode 映射表，零额外联网）；轻点该行可一键复制。";
     return nil;
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 1;
-    if (section == 1) return 2;
-    return 1;
-}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     DAIConfig *cfg = [DAIConfig shared];
     if (indexPath.section == 0) {
         UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         c.selectionStyle = UITableViewCellSelectionStyleNone;
-        c.textLabel.text = @"文案下方显示发布时间与属地";
+        c.textLabel.text = @"显示精确发布时间与 IP 属地";
         c.textLabel.textColor = [DAITheme primaryText];
-        c.detailTextLabel.text = @"格式：YYYY-MM-DD HH:mm:ss  IP属地：省 市 区";
+        c.detailTextLabel.text = @"固定底部位置 · YYYY-MM-DD HH:mm:ss  IP属地：省 市";
         c.detailTextLabel.textColor = [DAITheme secondaryText];
         c.imageView.image = [DAITheme amberSymbol:@"clock.badge.checkmark.fill" tint:[DAITheme amberAccent]];
         c.accessoryView = [DAITheme amberSwitchOn:cfg.videoMetaLabelEnabled target:self action:@selector(toggleEnabled:)];
-        return c;
-    }
-    if (indexPath.section == 1) {
-        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-        c.textLabel.textColor = [DAITheme primaryText];
-        c.detailTextLabel.textColor = [DAITheme amberLightText];
-        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        if (indexPath.row == 0) {
-            c.textLabel.text = @"字体大小微调";
-            c.detailTextLabel.text = [NSString stringWithFormat:@"%.1f pt", cfg.videoMetaFontSize];
-            c.imageView.image = [DAITheme amberSymbol:@"textformat.size" tint:[DAITheme amberAccent]];
-        } else {
-            c.textLabel.text = @"垂直间距微调";
-            CGFloat off = cfg.videoMetaVerticalOffset;
-            c.detailTextLabel.text = (fabs(off) < 0.1) ? @"默认 (0 pt)" : [NSString stringWithFormat:@"%+.0f pt", off];
-            c.imageView.image = [DAITheme amberSymbol:@"arrow.up.and.down" tint:[DAITheme amberLightText]];
-        }
         return c;
     }
 
@@ -746,40 +804,7 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    DAIConfig *cfg = [DAIConfig shared];
-
-    if (indexPath.section == 1 && indexPath.row == 0) {
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择字体大小" message:@"默认 12.0 pt（贴合原生抖音视觉）" preferredStyle:UIAlertControllerStyleActionSheet];
-        for (NSNumber *n in @[@10.5, @11.0, @11.5, @12.0, @12.5, @13.0, @14.0, @15.0]) {
-            NSString *t = (fabs(n.doubleValue - 12.0) < 0.05) ? @"12.0 pt（默认推荐）" : [NSString stringWithFormat:@"%.1f pt", n.doubleValue];
-            [sheet addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                cfg.videoMetaFontSize = n.doubleValue;
-                [DAIVideoMetaLabel refreshAllVisibleLabels];
-                [self.tableView reloadData];
-            }]];
-        }
-        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:sheet animated:YES completion:nil];
-        return;
-    }
-
-    if (indexPath.section == 1 && indexPath.row == 1) {
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"垂直间距微调" message:@"负值向上移（更贴近文案），正值向下移（更贴近进度条）" preferredStyle:UIAlertControllerStyleActionSheet];
-        for (NSNumber *n in @[@(-12), @(-6), @(-3), @(0), @(3), @(6), @(10), @(16)]) {
-            NSInteger v = n.integerValue;
-            NSString *t = (v == 0) ? @"默认 (0 pt)" : [NSString stringWithFormat:@"%+ld pt（%@）", (long)v, v < 0 ? @"上移" : @"下移"];
-            [sheet addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                cfg.videoMetaVerticalOffset = (CGFloat)v;
-                [DAIVideoMetaLabel refreshAllVisibleLabels];
-                [self.tableView reloadData];
-            }]];
-        }
-        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:sheet animated:YES completion:nil];
-        return;
-    }
-
-    if (indexPath.section == 2) {
+    if (indexPath.section == 1) {
         NSString *rep = [DAIVideoMetaLabel currentVideoRawFieldDebugReport];
         UIAlertController *al = [UIAlertController alertControllerWithTitle:@"当前视频原始时间/定位字段" message:rep preferredStyle:UIAlertControllerStyleAlert];
         [al addAction:[UIAlertAction actionWithTitle:@"复制字段信息" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
@@ -801,6 +826,68 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
     gVideoMetaInstalled = YES;
     DAIVMInitOnce();
 
+    // 1. Primary 100%-Native Hook: AWEPlayInteractionTimestampElement (Douyin's own slot inside AWEElementStackView!)
+    Class tsCls = NSClassFromString(@"AWEPlayInteractionTimestampElement");
+    if (tsCls) {
+        // Force shouldAppearWithData: -> YES when enabled so AWEElementStackView natively reserves the bottom slot & pushes @author+caption UP!
+        for (NSString *sn in @[@"shouldAppearWithData:", @"shouldAppearWithModel:"]) {
+            SEL s = NSSelectorFromString(sn);
+            Method cm = class_getClassMethod(tsCls, s);
+            if (cm && method_getNumberOfArguments(cm) == 3) {
+                __block IMP origC = method_getImplementation(cm);
+                IMP replC = imp_implementationWithBlock(^BOOL(id selfCls, id dataArg) {
+                    if ([DAIConfig shared].videoMetaLabelEnabled && dataArg != nil) return YES;
+                    return origC ? ((BOOL (*)(id, SEL, id))origC)(selfCls, s, dataArg) : NO;
+                });
+                IMP actual = DAISafeSwizzle(tsCls, s, YES, 'B', "@", replC);
+                if (actual) { origC = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", [NSString stringWithFormat:@"+%@", sn], YES, @"(原生槽位常显)"); }
+                else { imp_removeBlock(replC); }
+            }
+            Method im = class_getInstanceMethod(tsCls, s);
+            if (im && method_getNumberOfArguments(im) == 3) {
+                __block IMP origI = method_getImplementation(im);
+                IMP replI = imp_implementationWithBlock(^BOOL(id selfObj, id dataArg) {
+                    if ([DAIConfig shared].videoMetaLabelEnabled && dataArg != nil) return YES;
+                    return origI ? ((BOOL (*)(id, SEL, id))origI)(selfObj, s, dataArg) : NO;
+                });
+                IMP actual = DAISafeSwizzle(tsCls, s, NO, 'B', "@", replI);
+                if (actual) { origI = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", sn, YES, @"(原生槽位常显)"); }
+                else { imp_removeBlock(replI); }
+            }
+        }
+        for (NSString *sn in @[@"setData:", @"updateWithData:", @"setModel:", @"updateWithModel:"]) {
+            SEL s = NSSelectorFromString(sn);
+            Method m = class_getInstanceMethod(tsCls, s);
+            if (!m || method_getNumberOfArguments(m) != 3) continue;
+            __block IMP orig = method_getImplementation(m);
+            IMP repl = imp_implementationWithBlock(^(id selfObj, id arg) {
+                if (orig) ((void (*)(id, SEL, id))orig)(selfObj, s, arg);
+                DAIVMApplyNativeTimestampElement(selfObj);
+                __weak id wObj = selfObj;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (wObj) DAIVMApplyNativeTimestampElement(wObj);
+                });
+            });
+            IMP actual = DAISafeSwizzle(tsCls, s, NO, 'v', "@", repl);
+            if (actual) { orig = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", sn, YES, @"(精确到秒+属地注入)"); }
+            else { imp_removeBlock(repl); }
+        }
+        for (NSString *sn in @[@"viewDidLoad", @"updateUI", @"updateTimestampLabel"]) {
+            SEL s = NSSelectorFromString(sn);
+            Method m = class_getInstanceMethod(tsCls, s);
+            if (!m || method_getNumberOfArguments(m) != 2) continue;
+            __block IMP orig = method_getImplementation(m);
+            IMP repl = imp_implementationWithBlock(^(id selfObj) {
+                if (orig) ((void (*)(id, SEL))orig)(selfObj, s);
+                DAIVMApplyNativeTimestampElement(selfObj);
+            });
+            IMP actual = DAISafeSwizzle(tsCls, s, NO, 'v', "", repl);
+            if (actual) { orig = actual; DAIVMLogHook(@"AWEPlayInteractionTimestampElement", sn, YES, @"(原生字体刷新)"); }
+            else { imp_removeBlock(repl); }
+        }
+    }
+
+    // 2. Fallback Hook on AWEPlayInteractionViewController (only renders if native TimestampElement isn't mounted in that cell!)
     NSArray<NSString *> *targetVCNames = @[
         @"AWEPlayInteractionViewController",
         @"AWEAwemePlayInteractionViewController",
@@ -875,6 +962,9 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
 + (void)refreshAllVisibleLabels {
     dispatch_async(dispatch_get_main_queue(), ^{
         DAIVMInitOnce();
+        for (id elem in gActiveTimestampElements.allObjects) {
+            DAIVMApplyNativeTimestampElement(elem);
+        }
         for (UIViewController *vc in gActiveInteractionVCs.allObjects) {
             DAIVMUpdateLabelOnInteractionVC(vc);
         }
@@ -896,9 +986,9 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
 }
 
 + (NSString *)summaryTextForCurrentConfig {
-    DAIConfig *cfg = [DAIConfig shared];
-    if (!cfg.videoMetaLabelEnabled) return @"已关闭 · 文案下方精确到秒 + IP属地/定位";
-    return [NSString stringWithFormat:@"已开启 · %.1fpt · 偏移%+.0fpt", cfg.videoMetaFontSize, cfg.videoMetaVerticalOffset];
+    return [DAIConfig shared].videoMetaLabelEnabled
+        ? @"已开启 · 底部固定位置精确到秒 + IP属地"
+        : @"已关闭 · 精确到秒发布时间 + IP属地/定位";
 }
 
 + (NSString *)currentVideoRawFieldDebugReport {

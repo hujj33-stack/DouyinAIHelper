@@ -120,10 +120,8 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 // v1.0.4 Voice Forward (语音转发 · 跨单聊/群聊原生重传)
 @property (nonatomic, assign) BOOL voiceForwardEnabled;
 
-// v1.0.4 Feed Video Exact Publish Time & IP/Location Label (播放页文案下方发布时间+属地)
+// v1.0.4 Feed Video Exact Publish Time & IP/Location Label (播放页固定位置精确发布时间+属地)
 @property (nonatomic, assign) BOOL videoMetaLabelEnabled;
-@property (nonatomic, assign) CGFloat videoMetaFontSize;      // 10.0 ~ 16.0 pt (default 12.0)
-@property (nonatomic, assign) CGFloat videoMetaVerticalOffset; // -24.0 ~ +40.0 pt (default 0.0)
 
 // v4.4 Verified Playback & Feed Enhancements (40.6.0 exact selectors)
 @property (nonatomic, assign) BOOL playbackAutoPlayNext;

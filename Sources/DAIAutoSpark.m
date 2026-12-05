@@ -798,6 +798,51 @@ static void DAISparkSendNativeIMMessage(DAISparkFriend *target, NSString *text, 
         }
     }
 
+    // Strategy 1b (Verified 40.6.0!): IESIMSendMessageModel + asyncSendMessage:completion:
+    Class iesSendModelCls = NSClassFromString(@"IESIMSendMessageModel");
+    if (iesSendModelCls && aweMsg) {
+        id smObj = nil;
+        @try { smObj = [[iesSendModelCls alloc] init]; } @catch (NSException *e) { smObj = nil; }
+        if (smObj) {
+            DAISparkSafeSet(smObj, @"originSendMessage", aweMsg);
+            DAISparkSafeSet(smObj, @"message", aweMsg);
+            DAISparkSafeSet(smObj, @"conversationID", convID);
+            DAISparkSafeSet(smObj, @"scene", @"AutoMessage");
+            for (NSString *svcName in @[@"AWEIMSendMessageController", @"IESIMSendMessageService", @"IESIMMessageSender", @"AWEIMMessageSender"]) {
+                Class sc = NSClassFromString(svcName);
+                if (!sc) continue;
+                id svc = DAISparkResolveSingleton(sc);
+                if (!svc) { @try { svc = [[sc alloc] init]; } @catch (NSException *e) {} }
+                SEL sAsync = NSSelectorFromString(@"asyncSendMessage:completion:");
+                Method mAsync = svc ? class_getInstanceMethod([svc class], sAsync) : NULL;
+                if (svc && mAsync && method_getNumberOfArguments(mAsync) == 4) {
+                    __block BOOL asyncDone = NO;
+                    void (^cb)(id) = ^(id resp) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (asyncDone) return;
+                            asyncDone = YES;
+                            BOOL isErr = [resp isKindOfClass:[NSError class]];
+                            NSString *desc = [NSString stringWithFormat:@"%@.asyncSendMessage:(%@)", svcName, resp ?: @"ok"];
+                            DAISparkRecordTrace([NSString stringWithFormat:@"%@ %@ -> %@", isErr ? @"❌" : @"✅", target.nickname, desc]);
+                            if (completion) completion(!isErr, desc);
+                        });
+                    };
+                    @try {
+                        ((void (*)(id, SEL, id, id))objc_msgSend)(svc, sAsync, smObj, cb);
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            if (!asyncDone) {
+                                asyncDone = YES;
+                                DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@.asyncSendMessage(已派发)", target.nickname, svcName]);
+                                if (completion) completion(YES, @"asyncSendMessage:completion:(已派发)");
+                            }
+                        });
+                        return;
+                    } @catch (NSException *e) {}
+                }
+            }
+        }
+    }
+
     // Strategy 2 (Verified 40.6.0!): AWEIMShareAndForwardMessageSender.sendMessageToShareList:text:shareImpl:createGroup:completion:
     Class shareSenderCls = NSClassFromString(@"AWEIMShareAndForwardMessageSender");
     if (shareSenderCls) {

@@ -33,8 +33,6 @@ static NSString * const kDAIAutoSparkShowToastKey    = @"dai_v104_auto_spark_sho
 static NSString * const kDAIAutoSparkShowAllDoneKey  = @"dai_v104_auto_spark_show_all_done";
 static NSString * const kDAIVoiceForwardEnabledKey   = @"dai_v104_voice_forward_enabled";
 static NSString * const kDAIVideoMetaEnabledKey      = @"dai_v104_video_meta_enabled";
-static NSString * const kDAIVideoMetaFontSizeKey     = @"dai_v104_video_meta_font_size";
-static NSString * const kDAIVideoMetaVertOffsetKey   = @"dai_v104_video_meta_vert_offset";
 static NSString * const kDAILiveGiftDisclaimerKey    = @"dai_v103_live_gift_disclaimer";
 
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
@@ -434,23 +432,6 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setVideoMetaLabelEnabled:(BOOL)v {
     [[self defaults] setBool:v forKey:kDAIVideoMetaEnabledKey];
-}
-
-- (CGFloat)videoMetaFontSize {
-    if ([[self defaults] objectForKey:kDAIVideoMetaFontSizeKey] == nil) return 12.0;
-    double v = [[self defaults] doubleForKey:kDAIVideoMetaFontSizeKey];
-    return (v >= 10.0 && v <= 16.0) ? (CGFloat)v : 12.0;
-}
-- (void)setVideoMetaFontSize:(CGFloat)v {
-    [[self defaults] setDouble:MAX(10.0, MIN(16.0, (double)v)) forKey:kDAIVideoMetaFontSizeKey];
-}
-
-- (CGFloat)videoMetaVerticalOffset {
-    double v = [[self defaults] doubleForKey:kDAIVideoMetaVertOffsetKey];
-    return (v >= -24.0 && v <= 40.0) ? (CGFloat)v : 0.0;
-}
-- (void)setVideoMetaVerticalOffset:(CGFloat)v {
-    [[self defaults] setDouble:MAX(-24.0, MIN(40.0, (double)v)) forKey:kDAIVideoMetaVertOffsetKey];
 }
 
 - (BOOL)hasAcceptedLiveGiftDisclaimer {
