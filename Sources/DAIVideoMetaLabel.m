@@ -9,6 +9,7 @@
 #import <string.h>
 
 static const NSInteger kDAIVideoMetaLabelTag = 948921;
+static const char kDAIAssocLiftedLeftContainerKey = 0;
 static BOOL gVideoMetaInstalled = NO;
 static os_unfair_lock gVideoMetaLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSString *> *gVideoMetaHookLogs = nil;
@@ -418,38 +419,109 @@ static void DAIVMShowCopyToast(void) {
 }
 @end
 
-#pragma mark - Caption Anchor Finder & Cell-Embedded Label Updater
+#pragma mark - Left Container Lift + Fixed Bottom Slot Layout (Pixel-Perfect Above Progress Bar!)
 
-static void DAIVMScanBottomLeftCaptionRect(UIView *v, UIView *root, CGRect *bestRect, CGFloat rootH, CGFloat rootW, NSInteger depth) {
-    if (!v || v.hidden || v.alpha < 0.05 || v.tag == kDAIVideoMetaLabelTag || depth > 12) return;
-    const char *cn = object_getClassName(v);
-    BOOL isCaptionCandidate = NO;
-    if (cn) {
-        if (strstr(cn, "Description") != NULL || strstr(cn, "Caption") != NULL ||
-            strstr(cn, "YYLabel") != NULL || strstr(cn, "AWEVideoDescription") != NULL) {
-            isCaptionCandidate = YES;
-        }
-    }
-    if (!isCaptionCandidate && [v isKindOfClass:[UILabel class]]) {
-        UILabel *lbl = (UILabel *)v;
-        if (lbl.text.length >= 2) isCaptionCandidate = YES;
-    }
+static UIView *DAIVMFindBottomLeftContainerInVC(UIViewController *vc, UIView *root) {
+    CGFloat rootW = root.bounds.size.width;
+    CGFloat rootH = root.bounds.size.height;
 
-    if (isCaptionCandidate) {
-        CGRect r = [v convertRect:v.bounds toView:root];
-        if (!CGRectIsEmpty(r) &&
-            r.origin.x >= 4.0 && r.origin.x <= 28.0 &&
-            r.size.width >= 60.0 && r.size.width <= rootW * 0.85 &&
-            r.size.height >= 13.0 && r.size.height <= rootH * 0.45 &&
-            CGRectGetMaxY(r) >= rootH * 0.48 && CGRectGetMaxY(r) <= rootH - 42.0) {
-            // Prefer the lowest bottom-left caption/description view right above the progress bar!
-            if (CGRectIsEmpty(*bestRect) || CGRectGetMaxY(r) > CGRectGetMaxY(*bestRect)) {
-                *bestRect = r;
+    // 1. Check known 40.6.0 KVC properties on AWEPlayInteractionViewController
+    for (NSString *k in @[@"leftContainer", @"leftContainerView", @"leftElementContainer", @"bottomLeftContainer"]) {
+        id v = DAIVMKVC(vc, k);
+        if ([v isKindOfClass:[UIView class]]) {
+            UIView *uv = (UIView *)v;
+            if ([uv isDescendantOfView:root] && uv.bounds.size.width > 40.0 && uv.bounds.size.width < rootW * 0.90) {
+                return uv;
             }
         }
     }
-    for (UIView *sub in v.subviews) {
-        DAIVMScanBottomLeftCaptionRect(sub, root, bestRect, rootH, rootW, depth + 1);
+
+    // 2. Scan shallow subviews for AWEPlayInteractionLeftContainer / ElementStackView on the bottom-left
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    UIView *bestNamed = nil;
+    NSInteger visited = 0;
+    while (queue.count > 0 && visited < 80) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+        if (cur != root && !cur.hidden && cur.alpha > 0.05 && cur.tag != kDAIVideoMetaLabelTag) {
+            const char *cn = object_getClassName(cur);
+            if (cn && (strstr(cn, "LeftContainer") != NULL || strstr(cn, "LeftElement") != NULL || strstr(cn, "BottomLeft") != NULL)) {
+                CGRect r = [cur convertRect:cur.bounds toView:root];
+                if (r.size.width >= 60.0 && r.size.width < rootW * 0.90 && CGRectGetMaxY(r) > rootH * 0.55) {
+                    bestNamed = cur;
+                    break;
+                }
+            }
+        }
+        if (cur.subviews.count > 0 && visited < 60) {
+            [queue addObjectsFromArray:cur.subviews];
+        }
+    }
+    if (bestNamed) return bestNamed;
+
+    // 3. Fallback: locate caption view and walk up to its narrow left-column container (never shifts right-side buttons or progress bar!)
+    __block UIView *capView = nil;
+    __block CGFloat bestCapMaxY = 0;
+    void (^findCap)(UIView *, NSInteger) = nil;
+    __block void (^weakFindCap)(UIView *, NSInteger) = nil;
+    findCap = ^(UIView *v, NSInteger depth) {
+        if (!v || v.hidden || v.alpha < 0.05 || v.tag == kDAIVideoMetaLabelTag || depth > 10) return;
+        const char *cn = object_getClassName(v);
+        BOOL isCap = (cn && (strstr(cn, "Description") != NULL || strstr(cn, "YYLabel") != NULL));
+        if (!isCap && [v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length >= 2) isCap = YES;
+        if (isCap) {
+            CGRect r = [v convertRect:v.bounds toView:root];
+            if (r.origin.x >= 4.0 && r.origin.x <= 28.0 &&
+                r.size.width >= 50.0 && r.size.width < rootW * 0.86 &&
+                CGRectGetMaxY(r) >= rootH * 0.50 && CGRectGetMaxY(r) <= rootH - 36.0) {
+                if (CGRectGetMaxY(r) > bestCapMaxY) {
+                    bestCapMaxY = CGRectGetMaxY(r);
+                    capView = v;
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) {
+            if (weakFindCap) weakFindCap(sub, depth + 1);
+        }
+    };
+    weakFindCap = findCap;
+    findCap(root, 0);
+    weakFindCap = nil;
+
+    if (capView) {
+        UIView *container = capView;
+        UIView *cur = capView.superview;
+        NSInteger hops = 0;
+        while (cur && cur != root && hops < 6) {
+            // Keep walking up ONLY while container stays strictly narrower than full screen (so right icons & progress bar are untouched!)
+            if (cur.bounds.size.width < rootW * 0.88 && cur.bounds.size.height < rootH * 0.65) {
+                container = cur;
+            } else {
+                break;
+            }
+            cur = cur.superview;
+            hops++;
+        }
+        return container;
+    }
+    return nil;
+}
+
+static CGFloat DAIVMUntransformedMaxYInRoot(UIView *v, UIView *root) {
+    if (!v || !root) return 0;
+    CGAffineTransform saved = v.transform;
+    CGFloat dy = saved.ty; // vertical translation applied by our lift transform
+    CGRect r = [v convertRect:v.bounds toView:root];
+    return CGRectGetMaxY(r) - dy;
+}
+
+static void DAIVMRestoreLiftedContainerIfNeeded(UIViewController *vc) {
+    if (!vc) return;
+    UIView *lifted = objc_getAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey);
+    if ([lifted isKindOfClass:[UIView class]]) {
+        lifted.transform = CGAffineTransformIdentity;
+        objc_setAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey, nil, OBJC_ASSOCIATION_ASSIGN);
     }
 }
 
@@ -461,24 +533,28 @@ static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
     DAIConfig *cfg = [DAIConfig shared];
     if (!cfg.videoMetaLabelEnabled) {
         metaLbl.hidden = YES;
+        DAIVMRestoreLiftedContainerIfNeeded(vc);
         return;
     }
 
     id model = DAIVMKVC(vc, @"model") ?: DAIVMKVC(vc, @"awemeModel");
     if (!model) {
         metaLbl.hidden = YES;
+        DAIVMRestoreLiftedContainerIfNeeded(vc);
         return;
     }
 
     // Skip Live Room cards inside feed
     if ([DAIVMKVC(model, @"isLive") boolValue] || DAIVMKVC(model, @"liveRoom") != nil) {
         metaLbl.hidden = YES;
+        DAIVMRestoreLiftedContainerIfNeeded(vc);
         return;
     }
 
     NSString *formatted = [DAIVideoMetaLabel formattedMetaTextForAwemeModel:model];
     if (formatted.length == 0) {
         metaLbl.hidden = YES;
+        DAIVMRestoreLiftedContainerIfNeeded(vc);
         return;
     }
 
@@ -511,21 +587,37 @@ static void DAIVMUpdateLabelOnInteractionVC(UIViewController *vc) {
     CGFloat rootH = root.bounds.size.height;
     if (rootW < 100.0 || rootH < 200.0) return;
 
-    // Anchor strictly below the caption view (left-aligned, safe right margin >= 96pt from like/comment column)
-    CGRect capRect = CGRectZero;
-    DAIVMScanBottomLeftCaptionRect(root, root, &capRect, rootH, rootW, 0);
+    CGFloat labelH = ceil(fontSize + 5.0);
+    CGFloat liftPt = ceil(fontSize + 10.0); // ~22pt upward shift for @author + caption container!
+    CGFloat safeBottom = root.safeAreaInsets.bottom;
 
-    CGFloat leftX = (!CGRectIsEmpty(capRect)) ? MAX(10.0, MIN(22.0, capRect.origin.x)) : 12.0;
+    // 1. Find bottom-left container (@author + caption + [弹]) and shift it cleanly UP by liftPt
+    UIView *leftContainer = DAIVMFindBottomLeftContainerInVC(vc, root);
+    CGFloat fixedSlotBottomY = 0;
+    CGFloat leftX = 12.0;
+
+    if (leftContainer) {
+        UIView *prevLifted = objc_getAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey);
+        if (prevLifted && prevLifted != leftContainer) {
+            prevLifted.transform = CGAffineTransformIdentity;
+        }
+        // Compute untransformed bottom edge (right above the bottom progress bar!)
+        fixedSlotBottomY = DAIVMUntransformedMaxYInRoot(leftContainer, root);
+        CGRect r = [leftContainer convertRect:leftContainer.bounds toView:root];
+        leftX = MAX(10.0, MIN(18.0, r.origin.x > 4.0 ? r.origin.x : 12.0));
+        // Nudge @author + caption cleanly upward to open the fixed time/IP slot below!
+        leftContainer.transform = CGAffineTransformMakeTranslation(0.0, -liftPt);
+        objc_setAssociatedObject(vc, &kDAIAssocLiftedLeftContainerKey, leftContainer, OBJC_ASSOCIATION_ASSIGN);
+    }
+
+    // 2. Pin time + IP strictly to the FIXED slot right above the bottom progress bar!
     CGFloat rightSafe = 96.0;
     CGFloat labelW = MAX(120.0, rootW - leftX - rightSafe);
-    CGFloat labelH = ceil(fontSize + 5.0);
-    CGFloat safeBottom = root.safeAreaInsets.bottom;
-    CGFloat baseY = (!CGRectIsEmpty(capRect))
-        ? (CGRectGetMaxY(capRect) + 3.0)
+    CGFloat baseY = (fixedSlotBottomY > rootH * 0.50 && fixedSlotBottomY < rootH - 12.0)
+        ? (fixedSlotBottomY - labelH + 2.0)
         : (rootH - safeBottom - 62.0);
     CGFloat finalY = baseY + cfg.videoMetaVerticalOffset;
-    // Clamp safely so it never clips off-screen or overlaps the bottom edge
-    finalY = MAX(rootH * 0.42, MIN(rootH - MAX(22.0, safeBottom + 6.0) - labelH, finalY));
+    finalY = MAX(rootH * 0.45, MIN(rootH - MAX(20.0, safeBottom + 4.0) - labelH, finalY));
 
     metaLbl.frame = CGRectMake(leftX, finalY, labelW, labelH);
     [root bringSubviewToFront:metaLbl];
@@ -771,6 +863,7 @@ static void DAIVMScheduleUpdateForVC(UIViewController *vc) {
                     UIView *lbl = [selfObj.view viewWithTag:kDAIVideoMetaLabelTag];
                     lbl.hidden = YES;
                 }
+                DAIVMRestoreLiftedContainerIfNeeded(selfObj);
             });
             IMP actual = DAISafeSwizzle(cls, sReset, NO, 'v', "", replR);
             if (actual) { origR = actual; DAIVMLogHook(cn, @"reset", YES, @"(复用清理)"); }
