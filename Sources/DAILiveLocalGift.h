@@ -12,7 +12,6 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSUInteger)capturedRareGiftCount;
 + (long long)currentSessionContribution;
 + (void)resetSessionContributionAndBalance;
-+ (void)triggerLocalEnterBannerNow;
 + (NSString *)hookDiagnosticReport;
 
 /// Presents the Warm Amber Charcoal "直播间本地刷礼物" control panel

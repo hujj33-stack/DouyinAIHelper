@@ -1454,7 +1454,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             @"body": @"• 关注清理：排除互关与密友，筛选注销/停更账号（90/180/365 天）并按随机安全间隔批量取关。\n"
                      @"• 一键识曲：自动读取抖音原声或本地提取声纹直连 Shazam，支持跳转网易云 / QQ / Apple Music。\n"
                      @"• 小丑模式：完成 10 秒阅读并手动输入免责确认语句后解锁。浏览他人主页点击封面右上角「🤡 变身」，仅在本机「我」主页模拟对方资料与作品，不影响他人主页与真实账号；恢复原主页后总开关保持开启。\n"
-                     @"• 本地刷礼：开启后在直播间原生礼物面板点任意礼物即可在本机播放官方全屏特效、连击条、公屏消息与财富等级徽章（Lv.1~75），支持进场横幅（联动小丑模式）、榜一同步与稀有礼物捕获库，底层硬锁零扣真钻；需真实送礼时关闭总开关即可。"
+                     @"• 本地刷礼：开启后在直播间原生礼物面板点任意礼物即可在本机播放官方全屏特效与连击条，支持自定义虚拟钻石余额、礼物栏财富等级（Lv.1~75）、在线观众榜榜一同步与稀有礼物捕获库，底层硬锁零扣真钻且不干扰公屏聊天；需真实送礼时关闭总开关即可。"
         }
     ];
 }
@@ -1494,10 +1494,12 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.title = @"更新日志";
     self.releases = @[
         @{
-            @"version": @"v1.0.3 · 内测版",
-            @"body": @"• 全新上线「本地刷礼」（直播间本地刷礼物，适配 40.6.0）：支持自定义虚拟钻石余额、原生礼物面板直点播官方全屏特效/连击条/公屏消息、公屏财富等级徽章（Lv.1~75）、在线观众榜榜一同步、神豪进场横幅（联动小丑模式）与神秘/稀有礼物捕获库，底层硬锁阻断真实送礼请求，绝不扣真钻\n"
-                     @"• 升级「消息防撤回」：新增最近 220 条已接收私信本地持久缓存，杀后台/切后台离线期间被撤回的已同步消息重新上线也能恢复；同步修复顶部通知重启重复弹、多条重叠挡点击、同消息二次弹窗与自己撤回误弹等 4 个 Bug\n"
-                     @"• 新增基于 DYYY 开源项目的声明与致谢；「运行诊断」新增直播间 IESLive 只读探测"
+            @"version": @"v1.0.3",
+            @"body": @"• 全新上线「本地刷礼」（直播间本地刷礼物，适配 40.6.0）：支持自定义虚拟钻石余额、原生礼物面板直点播放官方全屏特效与连击条（送礼不自动关栏）、礼物栏钻石旁财富等级显示（Lv.1~75）、在线观众榜榜一同步与神秘/稀有礼物捕获库，底层硬锁零扣真钻且零干扰正常聊天\n"
+                     @"• 全新升级「小熊快捷悬浮球」：自定义纸箱小熊圆形头像悬浮窗，轻点弹出九宫格快捷功能中心一键直达全部 9 项插件功能，长按直达完整设置页，主设置页顶部新增快捷悬浮球独立开关\n"
+                     @"• 升级「作品数据 · 解析接口」：支持 TikHub 单 Key 查真实精确播放量（内置官方 + 国内镜像双线路，附官网一键跳转链接），同时兼容自定义接口 URL\n"
+                     @"• 升级「消息防撤回」：新增已接收私信本地持久缓存，修复顶部通知重启重复弹、多条重叠挡点击、同消息二次弹窗与自己撤回误弹等 4 个 Bug\n"
+                     @"• 新增基于 DYYY 开源项目声明与致谢，及 Telegram 反馈渠道 @HS1306BTI"
         },
         @{
             @"version": @"v1.0.2",
@@ -1594,10 +1596,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.imageView.image = DAISymbolImage(@"chevron.left.forwardslash.chevron.right", [UIColor systemBlueColor]);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
-            cell.textLabel.text = @"反馈与建议（私信）";
+            cell.textLabel.text = @"Telegram 反馈与建议";
             cell.detailTextLabel.text = @"@HS1306BTI";
             cell.detailTextLabel.textColor = [DAITheme amberLightText];
-            cell.imageView.image = DAISymbolImage(@"message.fill", [DAITheme amberAccent]);
+            cell.imageView.image = DAISymbolImage(@"paperplane.fill", [DAITheme amberAccent]);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         return cell;
@@ -1654,13 +1656,14 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 
     if (indexPath.section == 0 && indexPath.row == 4) {
         UIAlertController *al = [UIAlertController alertControllerWithTitle:@"Bug 反馈与功能建议"
-                                                                    message:@"有任何 Bug 反馈或新功能建议，欢迎在抖音私信作者：@HS1306BTI"
+                                                                    message:@"有任何 Bug 反馈或新功能建议，欢迎联系 Telegram：@HS1306BTI"
                                                              preferredStyle:UIAlertControllerStyleAlert];
+        [al addAction:[UIAlertAction actionWithTitle:@"打开 Telegram (@HS1306BTI)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            NSURL *u = [NSURL URLWithString:@"https://t.me/HS1306BTI"];
+            if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+        }]];
         [al addAction:[UIAlertAction actionWithTitle:@"复制 @HS1306BTI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [UIPasteboard generalPasteboard].string = @"@HS1306BTI";
-        }]];
-        [al addAction:[UIAlertAction actionWithTitle:@"复制抖音号 HS1306BTI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [UIPasteboard generalPasteboard].string = @"HS1306BTI";
         }]];
         [al addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:al animated:YES completion:nil];
@@ -1833,7 +1836,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"开启后在屏幕边缘显示小熊快捷悬浮球，轻点一键呼出全部 9 项插件功能，长按直达本设置页。";
     if (section == 1) return @"刷视频时长按画面也可呼出快捷卡片；任意界面三指双击同样可打开本面板。";
-    return @"有 Bug 反馈或功能建议，欢迎私信作者 @HS1306BTI（点「关于与声明」可一键复制）。";
+    return @"有 Bug 反馈或功能建议，欢迎私信 Telegram @HS1306BTI（点「关于与声明」可一键跳转或复制）。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {

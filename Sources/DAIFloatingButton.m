@@ -204,45 +204,18 @@ static __weak DAIQuickHubOverlayView *gActiveQuickHub = nil;
     }
 
     // Bottom Quick Strip
-    if (liveGiftOn) {
-        CGFloat halfW = floor((cardW - padX * 2.0 - 10.0) * 0.5);
-        UIButton *bannerBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        bannerBtn.frame = CGRectMake(padX, footerTop, halfW, footerH);
-        bannerBtn.backgroundColor = [DAITheme amberSoftBg];
-        bannerBtn.layer.cornerRadius = 12.0;
-        bannerBtn.layer.borderWidth = 0.8;
-        bannerBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.55].CGColor;
-        [bannerBtn setTitle:@"📣 触发进场横幅" forState:UIControlStateNormal];
-        [bannerBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
-        bannerBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-        bannerBtn.accessibilityIdentifier = @"live_enter";
-        [bannerBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [self.cardView addSubview:bannerBtn];
-
-        UIButton *setBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        setBtn.frame = CGRectMake(padX + halfW + 10.0, footerTop, halfW, footerH);
-        setBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-        setBtn.layer.cornerRadius = 12.0;
-        [setBtn setTitle:@"⚙️ 全部设置" forState:UIControlStateNormal];
-        [setBtn setTitleColor:[DAITheme primaryText] forState:UIControlStateNormal];
-        setBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-        setBtn.accessibilityIdentifier = @"settings";
-        [setBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [self.cardView addSubview:setBtn];
-    } else {
-        UIButton *setBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        setBtn.frame = CGRectMake(padX, footerTop, cardW - padX * 2.0, footerH);
-        setBtn.backgroundColor = [DAITheme amberSoftBg];
-        setBtn.layer.cornerRadius = 12.0;
-        setBtn.layer.borderWidth = 0.8;
-        setBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.45].CGColor;
-        [setBtn setTitle:@"⚙️ 打开全部设置面板" forState:UIControlStateNormal];
-        [setBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
-        setBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-        setBtn.accessibilityIdentifier = @"settings";
-        [setBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [self.cardView addSubview:setBtn];
-    }
+    UIButton *setBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    setBtn.frame = CGRectMake(padX, footerTop, cardW - padX * 2.0, footerH);
+    setBtn.backgroundColor = [DAITheme amberSoftBg];
+    setBtn.layer.cornerRadius = 12.0;
+    setBtn.layer.borderWidth = 0.8;
+    setBtn.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.45].CGColor;
+    [setBtn setTitle:@"⚙️ 打开全部设置面板" forState:UIControlStateNormal];
+    [setBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
+    setBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    setBtn.accessibilityIdentifier = @"settings";
+    [setBtn addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [self.cardView addSubview:setBtn];
 }
 
 - (void)tileTapped:(UIButton *)sender {
@@ -559,8 +532,6 @@ static DAIFloatingButton *gFloatingButton = nil;
         [DAIMusicRecognizer recognizeCurrentVideoMusic];
     } else if ([actionKey isEqualToString:@"ai"]) {
         [self triggerVideoAnalysis];
-    } else if ([actionKey isEqualToString:@"live_enter"]) {
-        [DAILiveLocalGift triggerLocalEnterBannerNow];
     } else if ([actionKey isEqualToString:@"settings"]) {
         [DAISettingsController presentFromTopViewController];
     } else {
