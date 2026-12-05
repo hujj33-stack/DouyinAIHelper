@@ -31,7 +31,6 @@ HuJianJianDouyinHelper_FILES = Tweak.xm \
 	Sources/DAILiveLocalGift.m \
 	Sources/DAIConfirmGuard.m \
 	Sources/DAIAutoSpark.m \
-	Sources/DAIVoiceForwarder.m \
 	Sources/DAIVideoMetaLabel.m
 
 HuJianJianDouyinHelper_CFLAGS = -fobjc-arc -ISources -Wno-deprecated-declarations \

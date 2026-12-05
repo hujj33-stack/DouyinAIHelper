@@ -12,7 +12,6 @@
 #import "DAILiveLocalGift.h"
 #import "DAIConfirmGuard.h"
 #import "DAIAutoSpark.h"
-#import "DAIVoiceForwarder.h"
 #import "DAIVideoMetaLabel.h"
 
 %ctor {
@@ -26,7 +25,6 @@
             [DAILongPressInjector install];
             [DAILiveLocalGift installIfEnabled];
             [DAIConfirmGuard installIfNeeded];
-            [DAIVoiceForwarder installIfNeeded];
             [DAIVideoMetaLabel install];
         });
 
