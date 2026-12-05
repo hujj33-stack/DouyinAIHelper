@@ -47,8 +47,14 @@ static BOOL gDAILGInPayGradeHook = NO;
 static BOOL gDAILGInBadgeListHook = NO;
 static NSString *gCachedMyUID = nil;
 static NSString *gCachedMySecUID = nil;
+static NSString *gCachedMyNick = nil;
 static NSTimeInterval gCachedMyUIDTime = 0;
 static uintptr_t gDidFireRealVipEnterForDispatcherAddr = 0;
+static NSUInteger gJSONSelfPatchedCount = 0;
+static NSUInteger gGPBSelfPatchedCount = 0;
+static NSUInteger gLiveUserSelfMatchCount = 0;
+static __thread BOOL tDAILGInJSONHook = NO;
+static __thread BOOL tDAILGInGPBHook = NO;
 
 static NSMutableDictionary<NSString *, id> *gGiftStructByID = nil; // giftIdStr -> HTSLiveGiftStruct
 static NSMutableArray<NSDictionary *> *gCapturedRareGiftMeta = nil; // persisted/in-memory rare gift records
@@ -244,9 +250,11 @@ static NSString *DAILGCachedMyUID(void) {
     id me = DAILGRealLoginUser();
     NSString *uid = DAILGStr(DAILGKVC(me, @"userID"));
     NSString *sec = DAILGStr(DAILGKVC(me, @"secUserID"));
+    NSString *nick = DAILGStr(DAILGKVC(me, @"nickname"));
     if (uid.length > 0) {
         gCachedMyUID = uid;
         if (sec.length > 0) gCachedMySecUID = sec;
+        if (nick.length > 0) gCachedMyNick = nick;
         gCachedMyUIDTime = now;
     }
     return gCachedMyUID ?: @"";
@@ -255,20 +263,36 @@ static NSString *DAILGCachedMyUID(void) {
 static BOOL DAILGIsSelfLiveUser(id userObj) {
     if (!userObj) return NO;
     NSString *myUid = DAILGCachedMyUID();
+    BOOL sawAnyUid = NO;
     if (myUid.length > 0) {
         for (NSString *k in @[@"id_p", @"idStr", @"userID", @"uid", @"userId"]) {
             NSString *v = DAILGStr(DAILGKVC(userObj, k));
-            if (v.length > 0 && ![v isEqualToString:@"0"] && [v isEqualToString:myUid]) {
-                return YES;
+            if (v.length > 0 && ![v isEqualToString:@"0"]) {
+                sawAnyUid = YES;
+                if ([v isEqualToString:myUid]) {
+                    gLiveUserSelfMatchCount++;
+                    return YES;
+                }
             }
         }
     }
     if (gCachedMySecUID.length > 0) {
         for (NSString *sk in @[@"secUid", @"secUserID", @"sec_uid"]) {
             NSString *uSec = DAILGStr(DAILGKVC(userObj, sk));
-            if (uSec.length > 0 && [uSec isEqualToString:gCachedMySecUID]) {
-                return YES;
+            if (uSec.length > 0) {
+                sawAnyUid = YES;
+                if ([uSec isEqualToString:gCachedMySecUID]) {
+                    gLiveUserSelfMatchCount++;
+                    return YES;
+                }
             }
+        }
+    }
+    if (!sawAnyUid && gCachedMyNick.length > 0) {
+        NSString *uNick = DAILGStr(DAILGKVC(userObj, @"nickname") ?: DAILGKVC(userObj, @"nickName"));
+        if (uNick.length > 0 && [uNick isEqualToString:gCachedMyNick]) {
+            gLiveUserSelfMatchCount++;
+            return YES;
         }
     }
     return NO;
@@ -1325,6 +1349,266 @@ static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFall
     return YES;
 }
 
+#pragma mark - Root-Level JSON & Protobuf Interception (100% Native UI Coverage)
+
+static NSMutableDictionary *DAILGBuildJSONWealthBadgeDict(NSInteger lv) {
+    NSString *u1 = [NSString stringWithFormat:@"https://p3-webcast.douyinpic.com/img/webcast/new_user_grade_level_v1_%ld.png~tplv-obj.image", (long)lv];
+    NSString *u2 = [NSString stringWithFormat:@"https://p6-webcast.douyinpic.com/img/webcast/new_user_grade_level_v1_%ld.png~tplv-obj.image", (long)lv];
+    NSString *u3 = [NSString stringWithFormat:@"https://p9-webcast.douyinpic.com/img/webcast/new_user_grade_level_v1_%ld.png~tplv-obj.image", (long)lv];
+    return [@{
+        @"url_list": [@[u1, u2, u3] mutableCopy],
+        @"uri": [NSString stringWithFormat:@"webcast/new_user_grade_level_v1_%ld.png", (long)lv],
+        @"image_type": @(1),
+        @"width": @(36),
+        @"height": @(16),
+        @"avg_color": @"#F59E0B",
+        @"content": [@{
+            @"name": [NSString stringWithFormat:@"%ld", (long)lv],
+            @"font_color": @"#FFFFFF",
+            @"level": @(lv),
+            @"alternative_text": [NSString stringWithFormat:@"荣誉等级%ld级", (long)lv]
+        } mutableCopy]
+    } mutableCopy];
+}
+
+static BOOL DAILGPatchLiveJSONObject(id obj,
+                                     NSString *myUID,
+                                     NSString *mySecUID,
+                                     NSString *myNick,
+                                     NSInteger lv,
+                                     BOOL inSelfContext,
+                                     NSInteger depth) {
+    if (!obj || depth > 10) return NO;
+    BOOL patchedAny = NO;
+
+    if ([obj isKindOfClass:[NSMutableArray class]]) {
+        NSMutableArray *arr = (NSMutableArray *)obj;
+        for (NSUInteger i = 0; i < arr.count; i++) {
+            id item = arr[i];
+            if ([item isKindOfClass:[NSString class]]) {
+                if (inSelfContext) {
+                    NSString *s = (NSString *)item;
+                    if ([s containsString:@"grade_level"] || [s containsString:@"user_grade"] || [s containsString:@"pay_grade"]) {
+                        NSString *rewritten = DAILGRewriteGradeURLString(s, 0, lv);
+                        if (![rewritten isEqualToString:s]) {
+                            arr[i] = rewritten;
+                            patchedAny = YES;
+                        }
+                    }
+                }
+            } else if ([item isKindOfClass:[NSMutableDictionary class]] || [item isKindOfClass:[NSMutableArray class]]) {
+                if (DAILGPatchLiveJSONObject(item, myUID, mySecUID, myNick, lv, inSelfContext, depth + 1)) {
+                    patchedAny = YES;
+                }
+            }
+        }
+        return patchedAny;
+    }
+
+    if (![obj isKindOfClass:[NSMutableDictionary class]]) return NO;
+    NSMutableDictionary *dict = (NSMutableDictionary *)obj;
+
+    // Detect if this dictionary represents a specific user (self vs other user!)
+    BOOL isUserLikeDict = (dict[@"pay_grade"] != nil || dict[@"badge_image_list"] != nil || dict[@"badge_image_list_v2"] != nil ||
+                           dict[@"public_area_badge_info"] != nil || dict[@"nickname"] != nil || dict[@"sec_uid"] != nil);
+    BOOL nextSelfCtx = inSelfContext;
+    if (isUserLikeDict) {
+        BOOL hasOtherId = NO;
+        BOOL matchedSelf = NO;
+        for (NSString *ik in @[@"id", @"id_str", @"user_id", @"user_id_str", @"uid"]) {
+            NSString *v = DAILGStr(dict[ik]);
+            if (v.length > 0 && ![v isEqualToString:@"0"]) {
+                if (myUID.length > 0 && [v isEqualToString:myUID]) { matchedSelf = YES; break; }
+                hasOtherId = YES;
+            }
+        }
+        if (!matchedSelf && mySecUID.length > 0) {
+            NSString *sv = DAILGStr(dict[@"sec_uid"]);
+            if (sv.length > 0) {
+                if ([sv isEqualToString:mySecUID]) matchedSelf = YES;
+                else hasOtherId = YES;
+            }
+        }
+        if (!matchedSelf && !hasOtherId && myNick.length > 0) {
+            NSString *nv = DAILGStr(dict[@"nickname"]);
+            if (nv.length > 0 && [nv isEqualToString:myNick]) matchedSelf = YES;
+        }
+        if (matchedSelf) {
+            nextSelfCtx = YES;
+        } else if (hasOtherId) {
+            // Strictly isolate: NEVER modify other viewers' levels!
+            nextSelfCtx = NO;
+        }
+    }
+
+    // Detect self-only top-level honor/pay_grade endpoint response (e.g. /webcast/privilege/honor_level/ or /pay_grade/)
+    if (!nextSelfCtx && depth <= 2 &&
+        (dict[@"honor_level"] != nil || dict[@"current_level"] != nil || dict[@"upgrade_need_consume"] != nil ||
+         (dict[@"pay_grade"] != nil && dict[@"id"] == nil && dict[@"id_str"] == nil && dict[@"sec_uid"] == nil && dict[@"nickname"] == nil))) {
+        nextSelfCtx = YES;
+    }
+
+    if (nextSelfCtx) {
+        // Patch pay_grade / honor_level scalar fields inside self context
+        BOOL looksLikeGradeObj = (dict[@"grade_describe"] != nil || dict[@"new_im_icon_with_level"] != nil ||
+                                  dict[@"im_icon_with_level"] != nil || dict[@"this_grade_min_diamond"] != nil ||
+                                  dict[@"upgrade_need_consume"] != nil || dict[@"grade_banner"] != nil ||
+                                  dict[@"next_diamond"] != nil || dict[@"honor_level"] != nil ||
+                                  dict[@"current_level"] != nil || dict[@"grade_level"] != nil);
+        if (looksLikeGradeObj) {
+            long long scoreVal = MAX(100000LL, (long long)lv * 100000LL);
+            if (dict[@"level"] != nil) dict[@"level"] = @(lv);
+            if (dict[@"grade_level"] != nil) dict[@"grade_level"] = @(lv);
+            if (dict[@"current_level"] != nil) dict[@"current_level"] = @(lv);
+            if (dict[@"honor_level"] != nil) dict[@"honor_level"] = @(lv);
+            if (dict[@"score"] != nil) dict[@"score"] = @(scoreVal);
+            if (dict[@"total_diamond_count"] != nil) dict[@"total_diamond_count"] = @(scoreVal);
+            if (dict[@"this_grade_min_diamond"] != nil) dict[@"this_grade_min_diamond"] = @(MAX(0LL, (long long)(lv - 1) * 100000LL));
+            if (dict[@"this_grade_max_diamond"] != nil) dict[@"this_grade_max_diamond"] = @((long long)(lv + 1) * 100000LL);
+            if (dict[@"next_diamond"] != nil) dict[@"next_diamond"] = @((long long)(lv + 1) * 100000LL);
+            if (dict[@"grade_describe"] != nil) dict[@"grade_describe"] = [NSString stringWithFormat:@"%ld级", (long)lv];
+            if (dict[@"name"] != nil && [DAILGStr(dict[@"name"]) containsString:@"Lv"]) {
+                dict[@"name"] = [NSString stringWithFormat:@"Lv.%ld", (long)lv];
+            }
+            for (NSString *ik in @[@"new_im_icon_with_level", @"im_icon_with_level", @"new_live_icon", @"live_icon", @"icon", @"buff_badge"]) {
+                if (dict[ik] != nil && [dict[ik] isKindOfClass:[NSDictionary class]]) {
+                    dict[ik] = DAILGBuildJSONWealthBadgeDict(lv);
+                }
+            }
+            patchedAny = YES;
+        }
+
+        // Patch HTSLiveImage_Content dict inside wealth badge image
+        if (dict[@"image_type"] != nil && DAILGLong(dict[@"image_type"]) == 1) {
+            NSMutableDictionary *fresh = DAILGBuildJSONWealthBadgeDict(lv);
+            dict[@"url_list"] = fresh[@"url_list"];
+            dict[@"uri"] = fresh[@"uri"];
+            dict[@"content"] = fresh[@"content"];
+            patchedAny = YES;
+        } else {
+            // Rewrite any grade_level URL / uri directly on this dict
+            NSString *uriStr = DAILGStr(dict[@"uri"]);
+            if (uriStr.length > 0 && ([uriStr containsString:@"grade_level"] || [uriStr containsString:@"user_grade"])) {
+                NSString *newUri = DAILGRewriteGradeURLString(uriStr, 0, lv);
+                if (![newUri isEqualToString:uriStr]) {
+                    dict[@"uri"] = newUri;
+                    if ([dict[@"content"] isKindOfClass:[NSMutableDictionary class]]) {
+                        NSMutableDictionary *cd = dict[@"content"];
+                        cd[@"level"] = @(lv);
+                        cd[@"name"] = [NSString stringWithFormat:@"%ld", (long)lv];
+                        cd[@"alternative_text"] = [NSString stringWithFormat:@"荣誉等级%ld级", (long)lv];
+                    }
+                    patchedAny = YES;
+                }
+            }
+        }
+
+        // Inject wealth badge into self user's badge_image_list / badge_image_list_v2 if present
+        if (isUserLikeDict) {
+            for (NSString *bk in @[@"badge_image_list", @"badge_image_list_v2"]) {
+                if ([dict[bk] isKindOfClass:[NSMutableArray class]]) {
+                    NSMutableArray *ba = dict[bk];
+                    BOOL foundGrade = NO;
+                    for (NSUInteger i = 0; i < ba.count; i++) {
+                        id bi = ba[i];
+                        if ([bi isKindOfClass:[NSMutableDictionary class]]) {
+                            NSMutableDictionary *bd = (NSMutableDictionary *)bi;
+                            NSString *bu = DAILGStr([bd[@"url_list"] isKindOfClass:[NSArray class]] ? ((NSArray *)bd[@"url_list"]).firstObject : nil);
+                            if (DAILGLong(bd[@"image_type"]) == 1 || [bu containsString:@"grade_level"] || [bu containsString:@"user_grade"]) {
+                                ba[i] = DAILGBuildJSONWealthBadgeDict(lv);
+                                foundGrade = YES;
+                                patchedAny = YES;
+                            }
+                        }
+                    }
+                    if (!foundGrade) {
+                        [ba insertObject:DAILGBuildJSONWealthBadgeDict(lv) atIndex:0];
+                        patchedAny = YES;
+                    }
+                }
+            }
+        }
+    }
+
+    // Recurse into child containers
+    NSArray *keys = [dict allKeys];
+    for (id k in keys) {
+        id v = dict[k];
+        if ([v isKindOfClass:[NSMutableDictionary class]] || [v isKindOfClass:[NSMutableArray class]]) {
+            if (DAILGPatchLiveJSONObject(v, myUID, mySecUID, myNick, lv, nextSelfCtx, depth + 1)) {
+                patchedAny = YES;
+            }
+        } else if (nextSelfCtx && [v isKindOfClass:[NSString class]]) {
+            NSString *sv = (NSString *)v;
+            if ([sv containsString:@"grade_level"] || [sv containsString:@"user_grade"] || [sv containsString:@"pay_grade"]) {
+                NSString *rw = DAILGRewriteGradeURLString(sv, 0, lv);
+                if (![rw isEqualToString:sv]) {
+                    dict[k] = rw;
+                    patchedAny = YES;
+                }
+            }
+        }
+    }
+    return patchedAny;
+}
+
+static void DAILGPatchParsedGPBMessage(id msgObj) {
+    if (!msgObj || ![DAILiveLocalGift isCurrentlyActive]) return;
+    const char *rawName = object_getClassName(msgObj);
+    if (!rawName) return;
+    // Ultra-fast prefix check: only inspect HTSLive / PayGrade / HonorLevel protobuf messages!
+    BOOL relevant = (strncmp(rawName, "HTSLive", 7) == 0 ||
+                     strstr(rawName, "PayGrade") != NULL ||
+                     strstr(rawName, "HonorLevel") != NULL);
+    if (!relevant) return;
+
+    if (strcmp(rawName, "HTSLiveUser") == 0) {
+        if (DAILGIsSelfLiveUser(msgObj)) {
+            DAILGPatchSelfUserInPlace(msgObj);
+            gGPBSelfPatchedCount++;
+        }
+        return;
+    }
+
+    if (strstr(rawName, "PayGradeResponse") != NULL || strstr(rawName, "HonorLevel") != NULL) {
+        id dataObj = DAILGKVC(msgObj, @"data_p") ?: DAILGKVC(msgObj, @"data") ?: msgObj;
+        id curPG = DAILGKVC(dataObj, @"payGrade");
+        if (curPG) {
+            gDAILGInPayGradeHook = YES;
+            id patched = DAILGBuildCustomPayGradeFromBase(curPG);
+            gDAILGInPayGradeHook = NO;
+            if (patched) {
+                DAILGSafeSet(dataObj, @"payGrade", patched);
+                gGPBSelfPatchedCount++;
+            }
+        }
+        return;
+    }
+
+    if (strcmp(rawName, "HTSLiveChatMessage") == 0 ||
+        strcmp(rawName, "HTSLiveMemberMessage") == 0 ||
+        strcmp(rawName, "HTSLiveGiftMessage") == 0 ||
+        strcmp(rawName, "HTSLiveRoom") == 0) {
+        id u = DAILGKVC(msgObj, @"user") ?: DAILGKVC(msgObj, @"owner");
+        if (u && DAILGIsSelfLiveUser(u)) {
+            DAILGPatchSelfUserInPlace(u);
+            gGPBSelfPatchedCount++;
+        }
+        id cm = DAILGKVC(msgObj, @"common");
+        id dt = DAILGKVC(cm, @"displayText");
+        id pieces = DAILGKVC(dt, @"piecesArray");
+        if ([pieces isKindOfClass:[NSArray class]]) {
+            for (id p in (NSArray *)pieces) {
+                id pu = DAILGKVC(DAILGKVC(p, @"userValue"), @"user");
+                if (pu && DAILGIsSelfLiveUser(pu)) {
+                    DAILGPatchSelfUserInPlace(pu);
+                    gGPBSelfPatchedCount++;
+                }
+            }
+        }
+    }
+}
+
 #pragma mark - Verified 40.6.0 IESLive Hooks (Zero Real Billing Hard Lock!)
 
 static void DAILGObserveIncomingLiveMessage(id dispatcher, id msg) {
@@ -1683,7 +1967,8 @@ static void DAILGInstallVerifiedHooks(void) {
         id dummyUser = nil;
         @try { dummyUser = [[liveUserCls alloc] init]; } @catch (NSException *e) {}
         if (dummyUser) {
-            for (NSString *k in @[@"payGrade", @"hasPayGrade", @"level",
+            for (NSString *k in @[@"id_p", @"idStr", @"secUid", @"nickname",
+                                  @"payGrade", @"hasPayGrade", @"level",
                                   @"badgeImageListArray", @"badgeImageListArray_Count",
                                   @"badgeImageListV2Array", @"badgeImageListV2Array_Count",
                                   @"publicAreaBadgeInfo", @"hasPublicAreaBadgeInfo"]) {
@@ -1865,6 +2150,84 @@ static void DAILGInstallVerifiedHooks(void) {
             IMP actual = DAISafeSwizzle(hCls, sP, NO, '@', "", replP);
             if (actual) { origP = actual; DAILGLogHook(honorClsName, pgKey, YES, DAILGMethodDesc(hCls, sP)); }
             else { imp_removeBlock(replP); }
+        }
+    }
+
+    // 6b3. Root-Level NSJSONSerialization + GPBMessage Deserialization Hooks (Catches ALL HTTP JSON + Binary Protobuf live APIs!)
+    Class jsonCls = [NSJSONSerialization class];
+    if (jsonCls) {
+        SEL sJson = @selector(JSONObjectWithData:options:error:);
+        Method mJson = class_getClassMethod(jsonCls, sJson);
+        if (mJson) {
+            __block IMP origJson = method_getImplementation(mJson);
+            IMP replJson = imp_implementationWithBlock(^id(id selfCls, NSData *data, NSJSONReadingOptions opts, NSError **err) {
+                if (!tDAILGInJSONHook && [DAILiveLocalGift isCurrentlyActive] && [data isKindOfClass:[NSData class]]) {
+                    const void *bytes = data.bytes;
+                    NSUInteger len = data.length;
+                    BOOL mightHaveGrade = (bytes && len >= 16 && len <= 4 * 1024 * 1024 &&
+                                           (memmem(bytes, len, "pay_grade", 9) != NULL ||
+                                            memmem(bytes, len, "grade_level", 11) != NULL ||
+                                            memmem(bytes, len, "honor_level", 11) != NULL ||
+                                            memmem(bytes, len, "badge_image_list", 16) != NULL ||
+                                            memmem(bytes, len, "public_area_badge", 17) != NULL));
+                    if (mightHaveGrade) {
+                        tDAILGInJSONHook = YES;
+                        id parsed = origJson ? ((id (*)(id, SEL, NSData *, NSJSONReadingOptions, NSError **))origJson)(selfCls, sJson, data, opts | NSJSONReadingMutableContainers, err) : nil;
+                        if (parsed) {
+                            NSString *myUID = DAILGCachedMyUID();
+                            NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
+                            if (DAILGPatchLiveJSONObject(parsed, myUID, gCachedMySecUID ?: @"", gCachedMyNick ?: @"", lv, NO, 0)) {
+                                gJSONSelfPatchedCount++;
+                            }
+                        }
+                        tDAILGInJSONHook = NO;
+                        return parsed;
+                    }
+                }
+                return origJson ? ((id (*)(id, SEL, NSData *, NSJSONReadingOptions, NSError **))origJson)(selfCls, sJson, data, opts, err) : nil;
+            });
+            IMP actual = DAISafeSwizzle(jsonCls, sJson, YES, '@', "@qp", replJson);
+            if (actual) { origJson = actual; DAILGLogHook(@"NSJSONSerialization", @"JSONObjectWithData:options:error:", YES, @"(Live JSON根拦截)"); }
+            else { imp_removeBlock(replJson); }
+        }
+    }
+
+    Class gpbCls = NSClassFromString(@"GPBMessage");
+    if (gpbCls) {
+        SEL sParse1 = NSSelectorFromString(@"parseFromData:error:");
+        Method mParse1 = class_getClassMethod(gpbCls, sParse1);
+        if (mParse1) {
+            __block IMP origP1 = method_getImplementation(mParse1);
+            IMP replP1 = imp_implementationWithBlock(^id(id selfCls, NSData *data, NSError **err) {
+                id obj = origP1 ? ((id (*)(id, SEL, NSData *, NSError **))origP1)(selfCls, sParse1, data, err) : nil;
+                if (obj && !tDAILGInGPBHook && [DAILiveLocalGift isCurrentlyActive]) {
+                    tDAILGInGPBHook = YES;
+                    DAILGPatchParsedGPBMessage(obj);
+                    tDAILGInGPBHook = NO;
+                }
+                return obj;
+            });
+            IMP actual = DAISafeSwizzle(gpbCls, sParse1, YES, '@', "@p", replP1);
+            if (actual) { origP1 = actual; DAILGLogHook(@"GPBMessage", @"parseFromData:error:", YES, @"(Live PB根拦截)"); }
+            else { imp_removeBlock(replP1); }
+        }
+
+        SEL sParse2 = NSSelectorFromString(@"parseFromData:extensionRegistry:error:");
+        Method mParse2 = class_getClassMethod(gpbCls, sParse2);
+        if (mParse2) {
+            __block IMP origP2 = method_getImplementation(mParse2);
+            IMP replP2 = imp_implementationWithBlock(^id(id selfCls, NSData *data, id reg, NSError **err) {
+                id obj = origP2 ? ((id (*)(id, SEL, NSData *, id, NSError **))origP2)(selfCls, sParse2, data, reg, err) : nil;
+                if (obj && !tDAILGInGPBHook && [DAILiveLocalGift isCurrentlyActive]) {
+                    tDAILGInGPBHook = YES;
+                    DAILGPatchParsedGPBMessage(obj);
+                    tDAILGInGPBHook = NO;
+                }
+                return obj;
+            });
+            IMP actual = DAISafeSwizzle(gpbCls, sParse2, YES, '@', "@@p", replP2);
+            if (actual) { origP2 = actual; DAILGLogHook(@"GPBMessage", @"parseFromData:extensionRegistry:error:", YES, @"(Live PB根拦截2)"); }
+            else { imp_removeBlock(replP2); }
         }
     }
 
@@ -2464,6 +2827,13 @@ static void DAILGInstallVerifiedHooks(void) {
     [out appendFormat:@"直播间分发器：%@\n", gActiveLiveDispatcher ? NSStringFromClass([gActiveLiveDispatcher class]) : @"尚未进入直播间"];
     [out appendFormat:@"本场累计贡献：%lld 钻 · 本地送出 %lu 次\n", [self currentSessionContribution], (unsigned long)gLocalGiftsSentCount];
     [out appendFormat:@"硬锁阻断真实送礼：%lu 次 · 捕获稀有礼物：%lu 个\n", (unsigned long)gRealBillingBlockedCount, (unsigned long)[self capturedRareGiftCount]];
+    NSString *myUidNow = DAILGCachedMyUID();
+    NSString *uidTail = myUidNow.length > 4 ? [NSString stringWithFormat:@"***%@", [myUidNow substringFromIndex:myUidNow.length - 4]] : (myUidNow.length > 0 ? myUidNow : @"未获取");
+    [out appendFormat:@"本人识别：%@ (%@) · JSON改写:%lu · PB改写:%lu · User命中:%lu\n",
+     gCachedMyNick ?: @"未知", uidTail,
+     (unsigned long)gJSONSelfPatchedCount,
+     (unsigned long)gGPBSelfPatchedCount,
+     (unsigned long)gLiveUserSelfMatchCount];
     [out appendFormat:@"徽章模板：PayGrade Lv.%ld / BadgeImg Lv.%ld · 榜一模板：%@ · VIP进场模板：%@\n",
      (long)gHarvestedHighPayGradeLevel,
      (long)gHarvestedWealthBadgeLevel,
