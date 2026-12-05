@@ -11,6 +11,7 @@
 #import "DAILongPressInjector.h"
 #import "DAILiveLocalGift.h"
 #import "DAIConfirmGuard.h"
+#import "DAIAutoSpark.h"
 
 %ctor {
     @autoreleasepool {
@@ -34,6 +35,7 @@
                 if (!win) return;
                 [DAIFloatingButton syncVisibilityWithConfig];
                 [DAINoticeView showFirstLaunchNoticeIfNeededInWindow:win];
+                [DAIAutoSpark checkOnAppActive];
             });
         }];
     }
