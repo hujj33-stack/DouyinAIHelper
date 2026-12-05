@@ -119,7 +119,7 @@ static BOOL gNoticeShowing = NO;
     [stack setCustomSpacing:6.0 afterView:verTitle];
 
     UILabel *body2 = [self bodyLabelWithText:
-        @"已在抖音 40.6.0 版本测试使用，其他版本可能存在兼容性差异。如遇异常，请先关闭相关功能或在设置中使用「运行诊断」排查。"];
+        @"已在抖音 40.6.0 版本测试使用，其他版本可能存在兼容性差异。有 Bug 反馈或功能建议可私信作者 @HS1306BTI，亦可在设置中使用「运行诊断」排查。"];
     [stack addArrangedSubview:body2];
     [stack setCustomSpacing:14.0 afterView:body2];
 

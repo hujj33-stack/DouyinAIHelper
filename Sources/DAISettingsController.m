@@ -1172,7 +1172,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 4;
+    if (section == 0) return 5;
     if (section == 1) return 3;
     return 1;
 }
@@ -1565,7 +1565,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 4;
+    if (section == 0) return 5;
     if (section == 1) return 3;
     return 1;
 }
@@ -1588,10 +1588,16 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.detailTextLabel.text = [[DAIConfig buildTimeString] stringByReplacingOccurrencesOfString:@"_" withString:@" "];
             cell.imageView.image = DAISymbolImage(@"hammer.fill", [UIColor systemOrangeColor]);
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else {
+        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"开源项目位置";
             cell.detailTextLabel.text = @"GitHub · DouyinAIHelper";
             cell.imageView.image = DAISymbolImage(@"chevron.left.forwardslash.chevron.right", [UIColor systemBlueColor]);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            cell.textLabel.text = @"反馈与建议（私信）";
+            cell.detailTextLabel.text = @"@HS1306BTI";
+            cell.detailTextLabel.textColor = [DAITheme amberLightText];
+            cell.imageView.image = DAISymbolImage(@"message.fill", [DAITheme amberAccent]);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         return cell;
@@ -1643,6 +1649,21 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         }]];
         [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 0 && indexPath.row == 4) {
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"Bug 反馈与功能建议"
+                                                                    message:@"有任何 Bug 反馈或新功能建议，欢迎在抖音私信作者：@HS1306BTI"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [al addAction:[UIAlertAction actionWithTitle:@"复制 @HS1306BTI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [UIPasteboard generalPasteboard].string = @"@HS1306BTI";
+        }]];
+        [al addAction:[UIAlertAction actionWithTitle:@"复制抖音号 HS1306BTI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [UIPasteboard generalPasteboard].string = @"HS1306BTI";
+        }]];
+        [al addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:al animated:YES completion:nil];
         return;
     }
 
@@ -1812,7 +1833,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"开启后在屏幕边缘显示小熊快捷悬浮球，轻点一键呼出全部 9 项插件功能，长按直达本设置页。";
     if (section == 1) return @"刷视频时长按画面也可呼出快捷卡片；任意界面三指双击同样可打开本面板。";
-    return nil;
+    return @"有 Bug 反馈或功能建议，欢迎私信作者 @HS1306BTI（点「关于与声明」可一键复制）。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
