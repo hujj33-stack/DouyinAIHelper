@@ -92,6 +92,15 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, copy) NSString *workParserEndpoint;
 @property (nonatomic, copy) NSString *workParserApiKey;
 
+// v1.0.3 Live Room Local Gift Simulation (100% local rendering, zero real diamond deduction)
+@property (nonatomic, assign) BOOL liveLocalGiftEnabled;
+@property (nonatomic, assign) long long liveLocalDiamondConfigured;
+@property (nonatomic, assign) long long liveLocalDiamondCurrent;
+@property (nonatomic, assign) NSInteger liveLocalWealthLevel; // 1 ~ 75
+@property (nonatomic, assign) BOOL liveLocalSyncRankEnabled;
+@property (nonatomic, assign) BOOL liveLocalEnterBannerEnabled;
+@property (nonatomic, assign) BOOL hasAcceptedLiveGiftDisclaimer;
+
 // v4.4 Verified Playback & Feed Enhancements (40.6.0 exact selectors)
 @property (nonatomic, assign) BOOL playbackAutoPlayNext;
 @property (nonatomic, assign) double playbackDefaultRate; // 1.0 / 1.25 / 1.5 / 2.0

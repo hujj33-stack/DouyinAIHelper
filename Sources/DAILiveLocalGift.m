@@ -1,0 +1,1315 @@
+#import "DAILiveLocalGift.h"
+#import "DAIConfig.h"
+#import "DAITheme.h"
+#import "DAISafeHook.h"
+#import "DAIVideoExtractor.h"
+#import "DAIJokerProfile.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <os/lock.h>
+
+#pragma mark - Global Runtime State
+
+static BOOL gDAILiveGiftInstalled = NO;
+static NSMutableArray<NSString *> *gDAILiveGiftHookLogs = nil;
+static os_unfair_lock gDAILiveGiftLock = OS_UNFAIR_LOCK_INIT;
+
+static __weak id gActiveLiveDispatcher = nil;
+static __weak id gLastGiftStore = nil;
+static id gLastRoomCommonTemplate = nil;
+static id gLastRoomAnchorUser = nil;
+static id gLastRoomGiftMsgTemplate = nil;
+static id gLastRoomMemberMsgTemplate = nil;
+static id gHarvestedHighPayGrade = nil;
+static NSInteger gHarvestedHighPayGradeLevel = 0;
+
+static NSMutableDictionary<NSString *, id> *gGiftStructByID = nil; // giftIdStr -> HTSLiveGiftStruct
+static NSMutableArray<NSDictionary *> *gCapturedRareGiftMeta = nil; // persisted/in-memory rare gift records
+static NSMutableDictionary<NSString *, id> *gCapturedRareGiftStructs = nil;
+
+static long long gSessionContribution = 0;
+static NSUInteger gLocalGiftsSentCount = 0;
+static NSUInteger gRealBillingBlockedCount = 0;
+static NSString *gLastComboGiftID = nil;
+static NSInteger gCurrentComboCount = 0;
+static NSTimeInterval gLastComboTime = 0;
+static uintptr_t gLastEnterBannerDispatcherAddr = 0;
+
+static NSString * const kDAIRareGiftsPersistKey = @"dai_v103_live_rare_gifts";
+
+static void DAILGInitCollectionsOnce(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gGiftStructByID = [NSMutableDictionary dictionary];
+        gCapturedRareGiftStructs = [NSMutableDictionary dictionary];
+        NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kDAIRareGiftsPersistKey];
+        gCapturedRareGiftMeta = [saved isKindOfClass:[NSArray class]] ? [saved mutableCopy] : [NSMutableArray array];
+    });
+}
+
+static void DAILGLogHook(NSString *clsName, NSString *selName, BOOL ok, NSString *detail) {
+    if (!gDAILiveGiftHookLogs) gDAILiveGiftHookLogs = [NSMutableArray array];
+    [gDAILiveGiftHookLogs addObject:[NSString stringWithFormat:@"%@ %@.%@ %@", ok ? @"✅" : @"⚪", clsName, selName, detail ?: @""]];
+}
+
+static NSString *DAILGMethodDesc(Class cls, SEL sel) {
+    if (!cls || !sel) return @"(类不存在)";
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return @"(方法不存在)";
+    const char *enc = method_getTypeEncoding(m);
+    return enc ? [NSString stringWithUTF8String:enc] : @"(未知签名)";
+}
+
+#pragma mark - Safe KVC & Formatting Helpers
+
+static id DAILGKVC(id obj, NSString *key) {
+    if (!obj || key.length == 0) return nil;
+    if (![obj respondsToSelector:NSSelectorFromString(key)]) return nil;
+    @try { return [obj valueForKey:key]; } @catch (NSException *e) { return nil; }
+}
+
+static void DAILGSafeSet(id obj, NSString *key, id value) {
+    if (!obj || key.length == 0 || !value) return;
+    NSString *setter = [NSString stringWithFormat:@"set%@%@:", [[key substringToIndex:1] uppercaseString], [key substringFromIndex:1]];
+    if (![obj respondsToSelector:NSSelectorFromString(setter)]) return;
+    @try { [obj setValue:value forKey:key]; } @catch (NSException *e) {}
+}
+
+static NSString *DAILGStr(id v) {
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v stringValue];
+    return @"";
+}
+
+static long long DAILGLong(id v) {
+    if ([v respondsToSelector:@selector(longLongValue)]) return [v longLongValue];
+    return 0;
+}
+
+static NSString *DAILGFormatCommas(long long val) {
+    NSNumberFormatter *nf = [[NSNumberFormatter alloc] init];
+    nf.numberStyle = NSNumberFormatterDecimalStyle;
+    nf.groupingSeparator = @",";
+    return [nf stringFromNumber:@(MAX(0, val))] ?: [NSString stringWithFormat:@"%lld", MAX(0, val)];
+}
+
+static void DAILGShowLiveToast(NSString *msg) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = [DAIVideoExtractor activeKeyWindow];
+        if (!win) return;
+        UILabel *lbl = [[UILabel alloc] init];
+        lbl.text = msg;
+        lbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        lbl.textColor = [DAITheme amberLightText];
+        lbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.10 blue:0.12 alpha:0.92];
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.numberOfLines = 2;
+        lbl.userInteractionEnabled = NO;
+        lbl.layer.cornerRadius = 13.0;
+        lbl.layer.masksToBounds = YES;
+        lbl.layer.borderWidth = 0.9;
+        lbl.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.75].CGColor;
+
+        CGFloat maxW = MIN(win.bounds.size.width - 44.0, 320.0);
+        CGSize sz = [lbl sizeThatFits:CGSizeMake(maxW - 24.0, 56.0)];
+        CGFloat w = MIN(maxW, MAX(150.0, ceil(sz.width) + 24.0));
+        CGFloat h = MAX(34.0, ceil(sz.height) + 14.0);
+        CGFloat topY = win.safeAreaInsets.top + 52.0;
+        lbl.frame = CGRectMake(floor((win.bounds.size.width - w) * 0.5), topY - 12.0, w, h);
+        lbl.alpha = 0.0;
+        [win addSubview:lbl];
+
+        [UIView animateWithDuration:0.2 animations:^{
+            lbl.alpha = 1.0;
+            lbl.frame = CGRectMake(floor((win.bounds.size.width - w) * 0.5), topY, w, h);
+        } completion:^(BOOL f) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.2 animations:^{ lbl.alpha = 0.0; } completion:^(BOOL f2) { [lbl removeFromSuperview]; }];
+            });
+        }];
+    });
+}
+
+#pragma mark - Current Local User & Joker Synergy Builder
+
+static id DAILGRealLoginUser(void) {
+    NSArray<NSString *> *clsNames = @[@"AWEUserService", @"DYUserServiceImp", @"AWEAccountManager"];
+    NSArray<NSString *> *singletons = @[@"sharedService", @"sharedInstance", @"defaultService", @"sharedManager"];
+    for (NSString *cn in clsNames) {
+        Class cls = NSClassFromString(cn);
+        if (!cls) continue;
+        for (NSString *ss in singletons) {
+            SEL s = NSSelectorFromString(ss);
+            if (![cls respondsToSelector:s]) continue;
+            id inst = nil;
+            @try { inst = ((id (*)(id, SEL))objc_msgSend)(cls, s); } @catch (NSException *e) {}
+            if (!inst) continue;
+            id u = DAILGKVC(inst, @"currentLoginUser") ?: DAILGKVC(inst, @"currentUser");
+            if (u && DAILGStr(DAILGKVC(u, @"userID")).length > 0) return u;
+        }
+    }
+    return nil;
+}
+
+static NSString *DAILGEffectiveDisplayNickname(void) {
+    // Synergize with Joker Mode if active!
+    if ([DAIJokerProfile isCurrentlyActive]) {
+        NSString *js = [DAIJokerProfile activeTargetSummary];
+        if (js.length > 0) {
+            NSRange r = [js rangeOfString:@"（"];
+            if (r.location != NSNotFound && r.location > 0) {
+                return [js substringToIndex:r.location];
+            }
+            return js;
+        }
+    }
+    id me = DAILGRealLoginUser();
+    NSString *nick = DAILGStr(DAILGKVC(me, @"nickname"));
+    return nick.length > 0 ? nick : @"神秘大佬";
+}
+
+static NSString *DAILGEffectiveAvatarURL(void) {
+    id me = DAILGRealLoginUser();
+    id av = DAILGKVC(me, @"avatarThumb") ?: DAILGKVC(me, @"avatarMedium") ?: DAILGKVC(me, @"avatarLarger");
+    for (NSString *k in @[@"originURLList", @"URLList", @"urlList"]) {
+        id list = DAILGKVC(av, k);
+        if ([list isKindOfClass:[NSArray class]] && ((NSArray *)list).count > 0) {
+            id first = ((NSArray *)list).firstObject;
+            if ([first isKindOfClass:[NSString class]] && [(NSString *)first hasPrefix:@"http"]) {
+                return (NSString *)first;
+            }
+        }
+    }
+    return @"";
+}
+
+static id DAILGBuildLiveImageWithURL(NSString *urlStr) {
+    if (urlStr.length == 0) return nil;
+    Class imgCls = NSClassFromString(@"HTSLiveImage");
+    if (!imgCls) return nil;
+    id img = nil;
+    @try { img = [[imgCls alloc] init]; } @catch (NSException *e) { return nil; }
+    if (!img) return nil;
+    NSMutableArray *urls = [NSMutableArray arrayWithObject:urlStr];
+    DAILGSafeSet(img, @"urlListArray", urls);
+    DAILGSafeSet(img, @"URLListArray", urls);
+    DAILGSafeSet(img, @"uri", urlStr);
+    return img;
+}
+
+static id DAILGBuildFakeHTSLiveUser(void) {
+    Class userCls = NSClassFromString(@"HTSLiveUser");
+    if (!userCls) return nil;
+    id u = nil;
+    @try { u = [[userCls alloc] init]; } @catch (NSException *e) { return nil; }
+    if (!u) return nil;
+
+    id realMe = DAILGRealLoginUser();
+    NSString *uidStr = DAILGStr(DAILGKVC(realMe, @"userID"));
+    NSString *secStr = DAILGStr(DAILGKVC(realMe, @"secUserID"));
+    NSString *nick = DAILGEffectiveDisplayNickname();
+    NSString *avUrl = DAILGEffectiveAvatarURL();
+    NSInteger lv = [DAIConfig shared].liveLocalWealthLevel;
+
+    long long uidNum = [uidStr longLongValue];
+    if (uidNum > 0) {
+        DAILGSafeSet(u, @"id_p", @(uidNum));
+        DAILGSafeSet(u, @"userID", uidStr);
+        DAILGSafeSet(u, @"shortId", @(uidNum));
+    }
+    if (secStr.length > 0) {
+        DAILGSafeSet(u, @"secUid", secStr);
+        DAILGSafeSet(u, @"secUserID", secStr);
+    }
+    DAILGSafeSet(u, @"nickname", nick);
+    DAILGSafeSet(u, @"nickName", nick);
+    DAILGSafeSet(u, @"displayId", nick);
+    DAILGSafeSet(u, @"level", @(lv));
+
+    id liveImg = DAILGBuildLiveImageWithURL(avUrl);
+    if (liveImg) {
+        DAILGSafeSet(u, @"avatarThumb", liveImg);
+        DAILGSafeSet(u, @"avatarMedium", liveImg);
+        DAILGSafeSet(u, @"avatarLarge", liveImg);
+    }
+
+    // Build HTSLivePayGrade (prefer cloning a real harvested high-level payGrade template for authentic badge icons!)
+    id pg = nil;
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id pgTemplate = gHarvestedHighPayGrade;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    if (pgTemplate && [pgTemplate respondsToSelector:@selector(copyWithZone:)]) {
+        @try { pg = [pgTemplate copy]; } @catch (NSException *e) { pg = nil; }
+    }
+    if (!pg) {
+        Class pgCls = NSClassFromString(@"HTSLivePayGrade");
+        if (pgCls) {
+            @try { pg = [[pgCls alloc] init]; } @catch (NSException *e) {}
+        }
+    }
+    if (pg) {
+        DAILGSafeSet(pg, @"level", @(lv));
+        DAILGSafeSet(pg, @"gradeLevel", @(lv));
+        DAILGSafeSet(pg, @"score", @(MAX(100000LL, (long long)lv * 50000LL)));
+        DAILGSafeSet(pg, @"totalDiamondCount", @(MAX(100000LL, (long long)lv * 50000LL)));
+        DAILGSafeSet(pg, @"name", [NSString stringWithFormat:@"Lv.%ld", (long)lv]);
+        DAILGSafeSet(u, @"payGrade", pg);
+    }
+    return u;
+}
+
+static id DAILGBuildFreshCommonWithMethod(NSString *methodName) {
+    id common = nil;
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id tpl = gLastRoomCommonTemplate;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+
+    if (tpl && [tpl respondsToSelector:@selector(copyWithZone:)]) {
+        @try { common = [tpl copy]; } @catch (NSException *e) { common = nil; }
+    }
+    if (!common) {
+        Class cmCls = NSClassFromString(@"HTSLiveCommon");
+        if (cmCls) {
+            @try { common = [[cmCls alloc] init]; } @catch (NSException *e) {}
+        }
+    }
+    if (common) {
+        long long fakeMsgId = ((long long)([[NSDate date] timeIntervalSince1970] * 1000.0) * 1000LL) + (arc4random_uniform(900) + 100);
+        DAILGSafeSet(common, @"msgId", @(fakeMsgId));
+        DAILGSafeSet(common, @"method", methodName);
+        DAILGSafeSet(common, @"isShowMsg", @YES);
+        DAILGSafeSet(common, @"createTime", @((long long)([[NSDate date] timeIntervalSince1970] * 1000.0)));
+    }
+    return common;
+}
+
+#pragma mark - Gift Harvesting & Local Fake Message Dispatch
+
+static void DAILGIndexGiftStruct(id giftObj, BOOL allowRareCapture) {
+    if (!giftObj) return;
+    DAILGInitCollectionsOnce();
+
+    long long gid = DAILGLong(DAILGKVC(giftObj, @"id_p") ?: DAILGKVC(giftObj, @"giftID") ?: DAILGKVC(giftObj, @"giftId"));
+    if (gid <= 0) return;
+    NSString *gidKey = [NSString stringWithFormat:@"%lld", gid];
+
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    gGiftStructByID[gidKey] = giftObj;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+
+    if (!allowRareCapture) return;
+    long long diamonds = DAILGLong(DAILGKVC(giftObj, @"diamondCount"));
+    long long effectId = DAILGLong(DAILGKVC(giftObj, @"primaryEffectId"));
+    NSInteger srcType = (NSInteger)DAILGLong(DAILGKVC(giftObj, @"giftSource"));
+    NSString *name = DAILGStr(DAILGKVC(giftObj, @"name"));
+    if (name.length == 0) name = [NSString stringWithFormat:@"稀有大礼 #%lld", gid];
+
+    // Capture high-value / mystery / special effect gifts (>= 1000 diamonds or special giftSource)
+    BOOL isRare = (diamonds >= 1000 || (effectId > 0 && diamonds >= 500) || srcType > 0);
+    if (!isRare) return;
+
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    gCapturedRareGiftStructs[gidKey] = giftObj;
+    BOOL exists = NO;
+    for (NSDictionary *d in gCapturedRareGiftMeta) {
+        if ([d[@"giftId"] isEqualToString:gidKey]) { exists = YES; break; }
+    }
+    if (!exists) {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"MM-dd HH:mm";
+        NSDictionary *meta = @{
+            @"giftId": gidKey,
+            @"name": name,
+            @"diamonds": @(diamonds),
+            @"effectId": @(effectId),
+            @"time": [df stringFromDate:[NSDate date]] ?: @""
+        };
+        [gCapturedRareGiftMeta insertObject:meta atIndex:0];
+        while (gCapturedRareGiftMeta.count > 60) [gCapturedRareGiftMeta removeLastObject];
+        [[NSUserDefaults standardUserDefaults] setObject:[gCapturedRareGiftMeta copy] forKey:kDAIRareGiftsPersistKey];
+    }
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+}
+
+static id DAILGLookupGiftStructByID(long long giftId) {
+    if (giftId <= 0) return nil;
+    DAILGInitCollectionsOnce();
+    NSString *gidKey = [NSString stringWithFormat:@"%lld", giftId];
+
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id found = gGiftStructByID[gidKey] ?: gCapturedRareGiftStructs[gidKey];
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    if (found) return found;
+
+    // Fallback: inspect HTSLiveGiftStore.giftModels
+    id store = gLastGiftStore;
+    if (store) {
+        id models = DAILGKVC(store, @"giftModels");
+        if ([models isKindOfClass:[NSArray class]]) {
+            for (id m in (NSArray *)models) {
+                DAILGIndexGiftStruct(m, NO);
+                long long mid = DAILGLong(DAILGKVC(m, @"id_p") ?: DAILGKVC(m, @"giftID") ?: DAILGKVC(m, @"giftId"));
+                if (mid == giftId) return m;
+            }
+        }
+    }
+    return nil;
+}
+
+static void DAILGDispatchLocalEnterBanner(void) {
+    id dispatcher = gActiveLiveDispatcher;
+    if (!dispatcher || ![DAILiveLocalGift isCurrentlyActive] || ![DAIConfig shared].liveLocalEnterBannerEnabled) return;
+    SEL addFakeSel = NSSelectorFromString(@"addFakeMessage:");
+    if (![dispatcher respondsToSelector:addFakeSel]) return;
+
+    Class memCls = NSClassFromString(@"HTSLiveMemberMessage");
+    if (!memCls) return;
+
+    id msg = nil;
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id tpl = gLastRoomMemberMsgTemplate;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    if (tpl && [tpl respondsToSelector:@selector(copyWithZone:)]) {
+        @try { msg = [tpl copy]; } @catch (NSException *e) { msg = nil; }
+    }
+    if (!msg) {
+        @try { msg = [[memCls alloc] init]; } @catch (NSException *e) { return; }
+    }
+    if (!msg) return;
+
+    id user = DAILGBuildFakeHTSLiveUser();
+    id common = DAILGBuildFreshCommonWithMethod(@"WebcastMemberMessage");
+    if (common) DAILGSafeSet(msg, @"common", common);
+    if (user) DAILGSafeSet(msg, @"user", user);
+    DAILGSafeSet(msg, @"action", @(1));
+    DAILGSafeSet(msg, @"isTopUser", @YES);
+    DAILGSafeSet(msg, @"topUserNo", @(1));
+    DAILGSafeSet(msg, @"enterType", @(1));
+    DAILGSafeSet(msg, @"actionDescription", [NSString stringWithFormat:@"Lv.%ld 神豪闪耀进场", (long)[DAIConfig shared].liveLocalWealthLevel]);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(dispatcher, addFakeSel, msg);
+        } @catch (NSException *e) {}
+    });
+}
+
+static BOOL DAILGDispatchLocalGift(id _Nullable giftStruct, long long giftIdFallback, NSUInteger count, id _Nullable toUserArg) {
+    if (![DAILiveLocalGift isCurrentlyActive]) return NO;
+
+    id gift = giftStruct ?: DAILGLookupGiftStructByID(giftIdFallback);
+    long long gid = giftIdFallback;
+    if (gid <= 0 && gift) {
+        gid = DAILGLong(DAILGKVC(gift, @"id_p") ?: DAILGKVC(gift, @"giftID") ?: DAILGKVC(gift, @"giftId"));
+    }
+    if (gift) DAILGIndexGiftStruct(gift, NO);
+
+    NSUInteger effectiveCount = MAX((NSUInteger)1, count);
+    long long unitDia = gift ? MAX(1LL, DAILGLong(DAILGKVC(gift, @"diamondCount"))) : 1LL;
+    long long totalCost = unitDia * (long long)effectiveCount;
+    NSString *giftName = gift ? DAILGStr(DAILGKVC(gift, @"name")) : @"礼物";
+    if (giftName.length == 0) giftName = @"大礼";
+
+    // Dedupe rapid double-hook within 0.12s for same giftId
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    NSString *gidStr = [NSString stringWithFormat:@"%lld", gid];
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    if (gLastComboGiftID && [gLastComboGiftID isEqualToString:gidStr] && (now - gLastComboTime) < 0.12) {
+        os_unfair_lock_unlock(&gDAILiveGiftLock);
+        return YES;
+    }
+    if (gLastComboGiftID && [gLastComboGiftID isEqualToString:gidStr] && (now - gLastComboTime) < 3.5) {
+        gCurrentComboCount += (NSInteger)effectiveCount;
+    } else {
+        gLastComboGiftID = gidStr;
+        gCurrentComboCount = (NSInteger)effectiveCount;
+    }
+    gLastComboTime = now;
+    NSInteger comboCnt = gCurrentComboCount;
+    gSessionContribution += totalCost;
+    gLocalGiftsSentCount++;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+
+    // Deduct from local virtual balance only (ZERO real diamond touch!)
+    DAIConfig *cfg = [DAIConfig shared];
+    long long curBal = cfg.liveLocalDiamondCurrent;
+    if (curBal >= totalCost) {
+        cfg.liveLocalDiamondCurrent = curBal - totalCost;
+    } else {
+        // Auto-refill to configured balance so preview never gets stuck!
+        cfg.liveLocalDiamondCurrent = MAX(0, cfg.liveLocalDiamondConfigured - totalCost);
+    }
+
+    // Build HTSLiveGiftMessage and dispatch via IESLiveIMMessageDispatcher.addFakeMessage:
+    id dispatcher = gActiveLiveDispatcher;
+    SEL addFakeSel = NSSelectorFromString(@"addFakeMessage:");
+    if (!dispatcher || ![dispatcher respondsToSelector:addFakeSel]) {
+        DAILGShowLiveToast([NSString stringWithFormat:@"🎁 本地送出 %@ ×%lu（零扣真钻 · 未捕获直播分发器）", giftName, (unsigned long)effectiveCount]);
+        return YES;
+    }
+
+    Class giftMsgCls = NSClassFromString(@"HTSLiveGiftMessage");
+    if (!giftMsgCls) return YES;
+
+    id fakeMsg = nil;
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    id msgTpl = gLastRoomGiftMsgTemplate;
+    id anchorUser = gLastRoomAnchorUser;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+
+    if (msgTpl && [msgTpl respondsToSelector:@selector(copyWithZone:)]) {
+        @try { fakeMsg = [msgTpl copy]; } @catch (NSException *e) { fakeMsg = nil; }
+    }
+    if (!fakeMsg) {
+        @try { fakeMsg = [[giftMsgCls alloc] init]; } @catch (NSException *e) { return YES; }
+    }
+    if (!fakeMsg) return YES;
+
+    id common = DAILGBuildFreshCommonWithMethod(@"WebcastGiftMessage");
+    if (common) DAILGSafeSet(fakeMsg, @"common", common);
+
+    id senderUser = DAILGBuildFakeHTSLiveUser();
+    if (senderUser) DAILGSafeSet(fakeMsg, @"user", senderUser);
+
+    id targetUser = toUserArg ?: DAILGKVC(gLastGiftStore, @"toUser") ?: anchorUser;
+    if (targetUser) DAILGSafeSet(fakeMsg, @"toUser", targetUser);
+
+    if (gift) DAILGSafeSet(fakeMsg, @"gift", gift);
+    if (gid > 0) DAILGSafeSet(fakeMsg, @"giftId", @(gid));
+    DAILGSafeSet(fakeMsg, @"comboCount", @(comboCnt));
+    DAILGSafeSet(fakeMsg, @"groupCount", @(effectiveCount));
+    DAILGSafeSet(fakeMsg, @"repeatCount", @(comboCnt));
+    DAILGSafeSet(fakeMsg, @"repeatEnd", @(0));
+    DAILGSafeSet(fakeMsg, @"totalCount", @(comboCnt));
+    DAILGSafeSet(fakeMsg, @"clientGiftSource", @(0));
+
+    // Attach trayInfo if needed
+    if (!DAILGKVC(fakeMsg, @"trayInfo")) {
+        Class trayCls = NSClassFromString(@"HTSLiveGiftTrayInfo");
+        if (trayCls) {
+            id ti = nil;
+            @try { ti = [[trayCls alloc] init]; } @catch (NSException *e) {}
+            if (ti) {
+                DAILGSafeSet(ti, @"trayDisplayText", [NSString stringWithFormat:@"送出 %@", giftName]);
+                DAILGSafeSet(fakeMsg, @"trayInfo", ti);
+            }
+        }
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(dispatcher, addFakeSel, fakeMsg);
+        } @catch (NSException *e) {}
+
+        // Refresh gift store wallet UI if available
+        id store = gLastGiftStore;
+        SEL updSel = NSSelectorFromString(@"diamondHasUpdated");
+        if (store && [store respondsToSelector:updSel]) {
+            @try { ((void (*)(id, SEL))objc_msgSend)(store, updSel); } @catch (NSException *e) {}
+        }
+    });
+
+    if (totalCost >= 1000 && cfg.liveLocalEnterBannerEnabled) {
+        DAILGShowLiveToast([NSString stringWithFormat:@"🎁 %@ 豪掷 %@ ×%lu（-%@ 虚拟钻 · 零扣真钻）",
+                            DAILGEffectiveDisplayNickname(), giftName, (unsigned long)effectiveCount, DAILGFormatCommas(totalCost)]);
+    }
+    return YES;
+}
+
+#pragma mark - Verified 40.6.0 IESLive Hooks (Zero Real Billing Hard Lock!)
+
+static void DAILGObserveIncomingLiveMessage(id dispatcher, id msg) {
+    if (dispatcher) {
+        BOOL roomChanged = ((uintptr_t)(__bridge void *)dispatcher != gLastEnterBannerDispatcherAddr);
+        gActiveLiveDispatcher = dispatcher;
+        if (roomChanged) {
+            gLastEnterBannerDispatcherAddr = (uintptr_t)(__bridge void *)dispatcher;
+            os_unfair_lock_lock(&gDAILiveGiftLock);
+            gSessionContribution = 0;
+            gLastRoomCommonTemplate = nil;
+            gLastRoomAnchorUser = nil;
+            gLastRoomGiftMsgTemplate = nil;
+            os_unfair_lock_unlock(&gDAILiveGiftLock);
+            if ([DAILiveLocalGift isCurrentlyActive] && [DAIConfig shared].liveLocalEnterBannerEnabled) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    DAILGDispatchLocalEnterBanner();
+                });
+            }
+        }
+    }
+    if (!msg) return;
+
+    // Capture room common template (for authentic roomId)
+    id cm = DAILGKVC(msg, @"common");
+    if (cm && DAILGLong(DAILGKVC(cm, @"roomId")) > 0) {
+        os_unfair_lock_lock(&gDAILiveGiftLock);
+        if (!gLastRoomCommonTemplate) gLastRoomCommonTemplate = cm;
+        os_unfair_lock_unlock(&gDAILiveGiftLock);
+    }
+
+    // Harvest high-level payGrade template from any live message user
+    id msgUser = DAILGKVC(msg, @"user");
+    if (msgUser) {
+        id pg = DAILGKVC(msgUser, @"payGrade");
+        NSInteger lv = (NSInteger)DAILGLong(DAILGKVC(pg, @"level"));
+        if (pg && lv >= 40 && lv >= gHarvestedHighPayGradeLevel) {
+            os_unfair_lock_lock(&gDAILiveGiftLock);
+            gHarvestedHighPayGrade = pg;
+            gHarvestedHighPayGradeLevel = lv;
+            os_unfair_lock_unlock(&gDAILiveGiftLock);
+        }
+    }
+
+    NSString *cn = NSStringFromClass([msg class]);
+    if ([cn isEqualToString:@"HTSLiveGiftMessage"]) {
+        id giftObj = DAILGKVC(msg, @"gift");
+        if (giftObj) DAILGIndexGiftStruct(giftObj, YES);
+        id toU = DAILGKVC(msg, @"toUser");
+        os_unfair_lock_lock(&gDAILiveGiftLock);
+        if (!gLastRoomGiftMsgTemplate) gLastRoomGiftMsgTemplate = msg;
+        if (toU && !gLastRoomAnchorUser) gLastRoomAnchorUser = toU;
+        os_unfair_lock_unlock(&gDAILiveGiftLock);
+    } else if ([cn isEqualToString:@"HTSLiveMemberMessage"]) {
+        os_unfair_lock_lock(&gDAILiveGiftLock);
+        if (!gLastRoomMemberMsgTemplate) gLastRoomMemberMsgTemplate = msg;
+        os_unfair_lock_unlock(&gDAILiveGiftLock);
+    }
+}
+
+static void DAILGInstallVerifiedHooks(void) {
+    // 1. IESLiveGiveGiftStore (Primary native gift panel send hook)
+    Class giveStoreCls = NSClassFromString(@"IESLiveGiveGiftStore");
+    if (giveStoreCls) {
+        SEL s1 = NSSelectorFromString(@"sendGift:count:toUser:params:extraTrack:successCallback:errorCallback:");
+        Method m1 = class_getInstanceMethod(giveStoreCls, s1);
+        if (m1) {
+            __block IMP orig1 = method_getImplementation(m1);
+            IMP repl1 = imp_implementationWithBlock(^(id selfObj, id gift, NSUInteger count, id toUser, id params, id extraTrack, id successCb, id errorCb) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    os_unfair_lock_lock(&gDAILiveGiftLock);
+                    gRealBillingBlockedCount++;
+                    os_unfair_lock_unlock(&gDAILiveGiftLock);
+                    DAILGDispatchLocalGift(gift, 0, count, toUser);
+                    return; // HARD LOCK: NEVER call orig real billing!
+                }
+                if (orig1) ((void (*)(id, SEL, id, NSUInteger, id, id, id, id, id))orig1)(selfObj, s1, gift, count, toUser, params, extraTrack, successCb, errorCb);
+            });
+            IMP actual = DAISafeSwizzle(giveStoreCls, s1, NO, 'v', "@q@@@@@", repl1);
+            if (actual) { orig1 = actual; DAILGLogHook(@"IESLiveGiveGiftStore", @"sendGift:count:toUser:...", YES, DAILGMethodDesc(giveStoreCls, s1)); }
+            else { imp_removeBlock(repl1); DAILGLogHook(@"IESLiveGiveGiftStore", @"sendGift:count:toUser:...", NO, DAILGMethodDesc(giveStoreCls, s1)); }
+        }
+
+        SEL s2 = NSSelectorFromString(@"sendWithConfig:params:isFirstCombo:callback:");
+        Method m2 = class_getInstanceMethod(giveStoreCls, s2);
+        if (m2) {
+            __block IMP orig2 = method_getImplementation(m2);
+            IMP repl2 = imp_implementationWithBlock(^(id selfObj, id config, id params, BOOL isFirstCombo, id callback) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    os_unfair_lock_lock(&gDAILiveGiftLock);
+                    gRealBillingBlockedCount++;
+                    os_unfair_lock_unlock(&gDAILiveGiftLock);
+                    id gift = DAILGKVC(config, @"gift") ?: DAILGKVC(config, @"giftModel") ?: DAILGKVC(config, @"giftStruct");
+                    long long gid = DAILGLong(DAILGKVC(config, @"giftID") ?: DAILGKVC(config, @"giftId") ?: ([params isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)params)[@"gift_id"] : nil));
+                    NSUInteger cnt = (NSUInteger)MAX(1LL, DAILGLong(DAILGKVC(config, @"count") ?: DAILGKVC(config, @"groupCount")));
+                    id toUser = DAILGKVC(config, @"toUser");
+                    DAILGDispatchLocalGift(gift, gid, cnt, toUser);
+                    return; // HARD LOCK: NEVER call orig real billing!
+                }
+                if (orig2) ((void (*)(id, SEL, id, id, BOOL, id))orig2)(selfObj, s2, config, params, isFirstCombo, callback);
+            });
+            IMP actual = DAISafeSwizzle(giveStoreCls, s2, NO, 'v', "@@B@", repl2);
+            if (actual) { orig2 = actual; DAILGLogHook(@"IESLiveGiveGiftStore", @"sendWithConfig:params:isFirstCombo:callback:", YES, DAILGMethodDesc(giveStoreCls, s2)); }
+            else { imp_removeBlock(repl2); DAILGLogHook(@"IESLiveGiveGiftStore", @"sendWithConfig:params:isFirstCombo:callback:", NO, DAILGMethodDesc(giveStoreCls, s2)); }
+        }
+    }
+
+    // 2. IESLiveSendGiftAPIImpl & IESLiveVSSendGiftAPIImpl (API-level Hard Lock — 0.00% real diamond leakage!)
+    Class sendApiCls = NSClassFromString(@"IESLiveSendGiftAPIImpl");
+    if (sendApiCls) {
+        SEL sApi = NSSelectorFromString(@"sendGiftWithGiftId:config:count:sendType:sendScene:extra:callback:");
+        Method mApi = class_getInstanceMethod(sendApiCls, sApi);
+        if (mApi) {
+            __block IMP origApi = method_getImplementation(mApi);
+            IMP replApi = imp_implementationWithBlock(^(id selfObj, id giftIdObj, id config, NSInteger count, NSInteger sendType, NSUInteger sendScene, id extra, id callback) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    os_unfair_lock_lock(&gDAILiveGiftLock);
+                    gRealBillingBlockedCount++;
+                    os_unfair_lock_unlock(&gDAILiveGiftLock);
+                    id gift = DAILGKVC(config, @"gift") ?: DAILGKVC(config, @"giftModel");
+                    DAILGDispatchLocalGift(gift, DAILGLong(giftIdObj), (NSUInteger)MAX(1, count), DAILGKVC(config, @"toUser"));
+                    return; // HARD LOCK!
+                }
+                if (origApi) ((void (*)(id, SEL, id, id, NSInteger, NSInteger, NSUInteger, id, id))origApi)(selfObj, sApi, giftIdObj, config, count, sendType, sendScene, extra, callback);
+            });
+            IMP actual = DAISafeSwizzle(sendApiCls, sApi, NO, 'v', "@@qqq@@", replApi);
+            if (actual) { origApi = actual; DAILGLogHook(@"IESLiveSendGiftAPIImpl", @"sendGiftWithGiftId:...", YES, DAILGMethodDesc(sendApiCls, sApi)); }
+            else { imp_removeBlock(replApi); DAILGLogHook(@"IESLiveSendGiftAPIImpl", @"sendGiftWithGiftId:...", NO, DAILGMethodDesc(sendApiCls, sApi)); }
+        }
+    }
+
+    Class vsApiCls = NSClassFromString(@"IESLiveVSSendGiftAPIImpl");
+    if (vsApiCls) {
+        SEL sVs = NSSelectorFromString(@"sendGiftWithParams:completion:");
+        Method mVs = class_getInstanceMethod(vsApiCls, sVs);
+        if (mVs) {
+            __block IMP origVs = method_getImplementation(mVs);
+            IMP replVs = imp_implementationWithBlock(^(id selfObj, id params, id completion) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    os_unfair_lock_lock(&gDAILiveGiftLock);
+                    gRealBillingBlockedCount++;
+                    os_unfair_lock_unlock(&gDAILiveGiftLock);
+                    long long gid = [params isKindOfClass:[NSDictionary class]] ? DAILGLong(((NSDictionary *)params)[@"gift_id"]) : 0;
+                    DAILGDispatchLocalGift(nil, gid, 1, nil);
+                    return; // HARD LOCK!
+                }
+                if (origVs) ((void (*)(id, SEL, id, id))origVs)(selfObj, sVs, params, completion);
+            });
+            IMP actual = DAISafeSwizzle(vsApiCls, sVs, NO, 'v', "@@", replVs);
+            if (actual) { origVs = actual; DAILGLogHook(@"IESLiveVSSendGiftAPIImpl", @"sendGiftWithParams:completion:", YES, DAILGMethodDesc(vsApiCls, sVs)); }
+            else { imp_removeBlock(replVs); }
+        }
+    }
+
+    // 3. IESLiveWalletModel (Local virtual diamond display)
+    Class walletCls = NSClassFromString(@"IESLiveWalletModel");
+    if (walletCls) {
+        SEL sX10 = NSSelectorFromString(@"diamondNumX10");
+        Method mX10 = class_getInstanceMethod(walletCls, sX10);
+        if (mX10) {
+            __block IMP origX10 = method_getImplementation(mX10);
+            IMP replX10 = imp_implementationWithBlock(^long long(id selfObj) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    return [DAIConfig shared].liveLocalDiamondCurrent * 10LL;
+                }
+                return origX10 ? ((long long (*)(id, SEL))origX10)(selfObj, sX10) : 0;
+            });
+            IMP actual = DAISafeSwizzle(walletCls, sX10, NO, 'q', "", replX10);
+            if (actual) { origX10 = actual; DAILGLogHook(@"IESLiveWalletModel", @"diamondNumX10", YES, DAILGMethodDesc(walletCls, sX10)); }
+            else { imp_removeBlock(replX10); }
+        }
+
+        SEL sNum = NSSelectorFromString(@"diamondNum");
+        Method mNum = class_getInstanceMethod(walletCls, sNum);
+        if (mNum) {
+            __block IMP origNum = method_getImplementation(mNum);
+            IMP replNum = imp_implementationWithBlock(^double(id selfObj) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    return (double)[DAIConfig shared].liveLocalDiamondCurrent;
+                }
+                return origNum ? ((double (*)(id, SEL))origNum)(selfObj, sNum) : 0.0;
+            });
+            IMP actual = DAISafeSwizzle(walletCls, sNum, NO, 'd', "", replNum);
+            if (actual) { origNum = actual; DAILGLogHook(@"IESLiveWalletModel", @"diamondNum", YES, DAILGMethodDesc(walletCls, sNum)); }
+            else { imp_removeBlock(replNum); }
+        }
+
+        SEL sStr = NSSelectorFromString(@"diamondNumDisplayString");
+        Method mStr = class_getInstanceMethod(walletCls, sStr);
+        if (mStr) {
+            __block IMP origStr = method_getImplementation(mStr);
+            IMP replStr = imp_implementationWithBlock(^id(id selfObj) {
+                if ([DAILiveLocalGift isCurrentlyActive]) {
+                    return [NSString stringWithFormat:@"%lld", [DAIConfig shared].liveLocalDiamondCurrent];
+                }
+                return origStr ? ((id (*)(id, SEL))origStr)(selfObj, sStr) : @"0";
+            });
+            IMP actual = DAISafeSwizzle(walletCls, sStr, NO, '@', "", replStr);
+            if (actual) { origStr = actual; DAILGLogHook(@"IESLiveWalletModel", @"diamondNumDisplayString", YES, DAILGMethodDesc(walletCls, sStr)); }
+            else { imp_removeBlock(replStr); }
+        }
+    }
+
+    // 4. IESLiveIMMessageDispatcher (Capture dispatcher + harvest rare gifts & payGrade templates!)
+    Class dispCls = NSClassFromString(@"IESLiveIMMessageDispatcher");
+    if (dispCls) {
+        SEL sDisp = NSSelectorFromString(@"messageDidDispatch:");
+        Method mDisp = class_getInstanceMethod(dispCls, sDisp);
+        if (mDisp) {
+            __block IMP origDisp = method_getImplementation(mDisp);
+            IMP replDisp = imp_implementationWithBlock(^(id selfObj, id msg) {
+                if (origDisp) ((void (*)(id, SEL, id))origDisp)(selfObj, sDisp, msg);
+                DAILGObserveIncomingLiveMessage(selfObj, msg);
+            });
+            IMP actual = DAISafeSwizzle(dispCls, sDisp, NO, 'v', "@", replDisp);
+            if (actual) { origDisp = actual; DAILGLogHook(@"IESLiveIMMessageDispatcher", @"messageDidDispatch:", YES, DAILGMethodDesc(dispCls, sDisp)); }
+            else { imp_removeBlock(replDisp); }
+        }
+
+        SEL sFilt = NSSelectorFromString(@"filterBeforeDispatchMessage:");
+        Method mFilt = class_getInstanceMethod(dispCls, sFilt);
+        if (mFilt) {
+            __block IMP origFilt = method_getImplementation(mFilt);
+            IMP replFilt = imp_implementationWithBlock(^BOOL(id selfObj, id msg) {
+                DAILGObserveIncomingLiveMessage(selfObj, msg);
+                return origFilt ? ((BOOL (*)(id, SEL, id))origFilt)(selfObj, sFilt, msg) : NO;
+            });
+            IMP actual = DAISafeSwizzle(dispCls, sFilt, NO, 'B', "@", replFilt);
+            if (actual) { origFilt = actual; DAILGLogHook(@"IESLiveIMMessageDispatcher", @"filterBeforeDispatchMessage:", YES, DAILGMethodDesc(dispCls, sFilt)); }
+            else { imp_removeBlock(replFilt); }
+        }
+    }
+
+    // 5. HTSLiveGiftStore (Capture live gift catalog & toUser)
+    Class giftStoreCls = NSClassFromString(@"HTSLiveGiftStore");
+    if (giftStoreCls) {
+        SEL sGm = NSSelectorFromString(@"giftModels");
+        Method mGm = class_getInstanceMethod(giftStoreCls, sGm);
+        if (mGm) {
+            __block IMP origGm = method_getImplementation(mGm);
+            IMP replGm = imp_implementationWithBlock(^id(id selfObj) {
+                gLastGiftStore = selfObj;
+                id arr = origGm ? ((id (*)(id, SEL))origGm)(selfObj, sGm) : nil;
+                if ([arr isKindOfClass:[NSArray class]] && ((NSArray *)arr).count > 0 && gGiftStructByID.count < 5) {
+                    for (id item in (NSArray *)arr) DAILGIndexGiftStruct(item, NO);
+                }
+                return arr;
+            });
+            IMP actual = DAISafeSwizzle(giftStoreCls, sGm, NO, '@', "", replGm);
+            if (actual) { origGm = actual; DAILGLogHook(@"HTSLiveGiftStore", @"giftModels", YES, DAILGMethodDesc(giftStoreCls, sGm)); }
+            else { imp_removeBlock(replGm); }
+        }
+    }
+
+    // 6. IESLiveAudienceListModel (Online audience Rank #1 sync when local contribution > 0)
+    Class audCls = NSClassFromString(@"IESLiveAudienceListModel");
+    if (audCls) {
+        for (NSString *selName in @[@"audiences", @"bestAudiences"]) {
+            SEL sAud = NSSelectorFromString(selName);
+            Method mAud = class_getInstanceMethod(audCls, sAud);
+            if (!mAud) continue;
+            __block IMP origAud = method_getImplementation(mAud);
+            IMP replAud = imp_implementationWithBlock(^id(id selfObj) {
+                id raw = origAud ? ((id (*)(id, SEL))origAud)(selfObj, sAud) : nil;
+                if ([DAILiveLocalGift isCurrentlyActive] && [DAIConfig shared].liveLocalSyncRankEnabled &&
+                    gSessionContribution > 0 && [raw isKindOfClass:[NSArray class]] && ((NSArray *)raw).count > 0) {
+                    NSArray *origArr = (NSArray *)raw;
+                    id firstEntry = origArr.firstObject;
+                    if (firstEntry && [firstEntry respondsToSelector:@selector(copyWithZone:)]) {
+                        id myEntry = nil;
+                        @try { myEntry = [firstEntry copy]; } @catch (NSException *e) { myEntry = nil; }
+                        if (myEntry) {
+                            id fakeU = DAILGBuildFakeHTSLiveUser();
+                            if (fakeU) DAILGSafeSet(myEntry, @"user", fakeU);
+                            DAILGSafeSet(myEntry, @"rank", @(1));
+                            DAILGSafeSet(myEntry, @"score", @(gSessionContribution));
+                            DAILGSafeSet(myEntry, @"gapDescription", [NSString stringWithFormat:@"%lld 钻", gSessionContribution]);
+                            NSMutableArray *mut = [NSMutableArray arrayWithObject:myEntry];
+                            for (id existing in origArr) {
+                                id eu = DAILGKVC(existing, @"user");
+                                NSString *euid = DAILGStr(DAILGKVC(eu, @"id_p") ?: DAILGKVC(eu, @"userID"));
+                                NSString *myUid = DAILGStr(DAILGKVC(DAILGRealLoginUser(), @"userID"));
+                                if (myUid.length > 0 && [euid isEqualToString:myUid]) continue;
+                                [mut addObject:existing];
+                            }
+                            return mut;
+                        }
+                    }
+                }
+                return raw;
+            });
+            IMP actual = DAISafeSwizzle(audCls, sAud, NO, '@', "", replAud);
+            if (actual) { origAud = actual; DAILGLogHook(@"IESLiveAudienceListModel", selName, YES, DAILGMethodDesc(audCls, sAud)); }
+            else { imp_removeBlock(replAud); }
+        }
+    }
+}
+
+#pragma mark - Rare Gift Vault Sub-Page
+
+@interface DAILiveRareGiftVaultVC : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *items;
+@end
+
+@implementation DAILiveRareGiftVaultVC
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"稀有礼物捕获库";
+    [DAITheme applyAmberStyleToViewController:self];
+    [DAITheme applyAmberStyleToTableView:self.tableView];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"清空" style:UIBarButtonItemStylePlain target:self action:@selector(clearAll)];
+    [self reloadVault];
+}
+
+- (void)reloadVault {
+    DAILGInitCollectionsOnce();
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    self.items = [gCapturedRareGiftMeta mutableCopy] ?: [NSMutableArray array];
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    [self.tableView reloadData];
+}
+
+- (void)clearAll {
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    [gCapturedRareGiftMeta removeAllObjects];
+    [gCapturedRareGiftStructs removeAllObjects];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kDAIRareGiftsPersistKey];
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    [self reloadVault];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return MAX(1, self.items.count); }
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return @"在直播间内看到他人送出的高价值/御龙/神秘/皮肤大礼时会自动收录于此。点按任意已收录礼物可在当前直播间免费重放特效（零扣真钻）。";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.backgroundColor = [DAITheme cardBg];
+    if (self.items.count == 0) {
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"暂未捕获到稀有大礼";
+        cell.textLabel.textColor = [DAITheme secondaryText];
+        cell.detailTextLabel.text = @"开启本地刷礼物后进入直播间，看到他人送出 ≥1000 钻或稀有特效礼物将自动收藏";
+        cell.detailTextLabel.textColor = [DAITheme secondaryText];
+        cell.detailTextLabel.numberOfLines = 0;
+        return cell;
+    }
+    NSDictionary *d = self.items[indexPath.row];
+    cell.textLabel.text = [NSString stringWithFormat:@"🎁 %@（%@ 钻）", d[@"name"] ?: @"稀有礼物", DAILGFormatCommas([d[@"diamonds"] longLongValue])];
+    cell.textLabel.textColor = [DAITheme primaryText];
+    cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"ID: %@ · 捕获于 %@ · 点按免费重放", d[@"giftId"] ?: @"-", d[@"time"] ?: @""];
+    cell.detailTextLabel.textColor = [DAITheme amberLightText];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.items.count == 0) return;
+    NSDictionary *d = self.items[indexPath.row];
+    long long gid = [d[@"giftId"] longLongValue];
+    if (![DAILiveLocalGift isCurrentlyActive]) {
+        DAILGShowLiveToast(@"请先开启「开启本地刷礼物」开关");
+        return;
+    }
+    [self dismissViewControllerAnimated:YES completion:^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            DAILGDispatchLocalGift(nil, gid, 1, nil);
+        });
+    }];
+}
+
+@end
+
+#pragma mark - Warm Amber Control Panel (直播间本地刷礼物)
+
+@interface DAILiveGiftSettingsVC : UITableViewController
+@end
+
+@implementation DAILiveGiftSettingsVC
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"直播间本地刷礼物";
+    [DAITheme applyAmberStyleToViewController:self];
+    [DAITheme applyAmberStyleToTableView:self.tableView];
+    [self refreshHeroCard];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshHeroCard];
+    [self.tableView reloadData];
+}
+
+- (void)refreshHeroCard {
+    DAIConfig *cfg = [DAIConfig shared];
+    CGFloat w = MAX(320.0, self.view.bounds.size.width);
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 178.0)];
+    wrap.backgroundColor = [UIColor clearColor];
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16.0, 10.0, w - 32.0, 158.0)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    card.backgroundColor = [UIColor colorWithRed:0.13 green:0.11 blue:0.08 alpha:1.0];
+    card.layer.cornerRadius = 18.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.55].CGColor;
+    card.clipsToBounds = YES;
+    [wrap addSubview:card];
+
+    // Status Pills Row
+    NSArray<NSString *> *pills = @[
+        cfg.liveLocalGiftEnabled ? @"● 已开启 · 零扣钻" : @"○ 未开启",
+        [NSString stringWithFormat:@"Lv.%ld", (long)cfg.liveLocalWealthLevel],
+        cfg.liveLocalSyncRankEnabled ? @"榜一同步" : @"榜一关闭"
+    ];
+    CGFloat px = 14.0;
+    for (NSUInteger i = 0; i < pills.count; i++) {
+        UILabel *p = [[UILabel alloc] init];
+        p.text = [NSString stringWithFormat:@"  %@  ", pills[i]];
+        p.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+        p.textColor = (i == 0 && cfg.liveLocalGiftEnabled) ? [DAITheme emeraldAccent] : [DAITheme amberLightText];
+        p.backgroundColor = [DAITheme amberSoftBg];
+        p.layer.cornerRadius = 10.0;
+        p.layer.masksToBounds = YES;
+        [p sizeToFit];
+        p.frame = CGRectMake(px, 14.0, p.bounds.size.width + 6.0, 22.0);
+        [card addSubview:p];
+        px += p.bounds.size.width + 8.0;
+    }
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 44.0, card.bounds.size.width - 32.0, 18.0)];
+    sub.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    sub.text = @"本地虚拟钻石余额（仅本机显示 · 零扣真钻）";
+    sub.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    sub.textColor = [DAITheme secondaryText];
+    [card addSubview:sub];
+
+    UILabel *bal = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 64.0, card.bounds.size.width - 32.0, 38.0)];
+    bal.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    bal.text = [NSString stringWithFormat:@"%@ 钻", DAILGFormatCommas(cfg.liveLocalDiamondCurrent)];
+    bal.font = [UIFont monospacedDigitSystemFontOfSize:28.0 weight:UIFontWeightBold];
+    bal.textColor = [DAITheme primaryText];
+    bal.adjustsFontSizeToFitWidth = YES;
+    [card addSubview:bal];
+
+    // 4 Quick Preset Buttons (+100万钻 / 设为999万 / Lv.68 / Lv.75)
+    NSArray<NSString *> *btnTitles = @[@"+100万钻", @"设为 999万", @"Lv.68", @"Lv.75"];
+    CGFloat btnGap = 8.0;
+    CGFloat btnW = (card.bounds.size.width - 32.0 - btnGap * 3.0) / 4.0;
+    for (NSInteger i = 0; i < 4; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(16.0 + i * (btnW + btnGap), 114.0, btnW, 30.0);
+        b.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        [b setTitle:btnTitles[i] forState:UIControlStateNormal];
+        [b setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        b.layer.cornerRadius = 9.0;
+        b.layer.borderWidth = 0.6;
+        b.layer.borderColor = [[DAITheme amberAccent] colorWithAlphaComponent:0.35].CGColor;
+        b.tag = 100 + i;
+        [b addTarget:self action:@selector(quickPresetTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+    }
+
+    self.tableView.tableHeaderView = wrap;
+}
+
+- (void)quickPresetTapped:(UIButton *)sender {
+    DAIConfig *cfg = [DAIConfig shared];
+    if (sender.tag == 100) {
+        cfg.liveLocalDiamondCurrent = MIN(999999999LL, cfg.liveLocalDiamondCurrent + 1000000LL);
+        cfg.liveLocalDiamondConfigured = MAX(cfg.liveLocalDiamondConfigured, cfg.liveLocalDiamondCurrent);
+    } else if (sender.tag == 101) {
+        cfg.liveLocalDiamondConfigured = 9999999LL;
+        cfg.liveLocalDiamondCurrent = 9999999LL;
+    } else if (sender.tag == 102) {
+        cfg.liveLocalWealthLevel = 68;
+    } else if (sender.tag == 103) {
+        cfg.liveLocalWealthLevel = 75;
+    }
+    [self refreshHeroCard];
+    [self.tableView reloadData];
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    cell.backgroundColor = [DAITheme cardBg];
+    cell.tintColor = [DAITheme amberAccent];
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:[UITableViewHeaderFooterView class]]) {
+        UITableViewHeaderFooterView *hf = (UITableViewHeaderFooterView *)view;
+        hf.textLabel.textColor = [DAITheme amberLightText];
+        hf.textLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    }
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:[UITableViewHeaderFooterView class]]) {
+        ((UITableViewHeaderFooterView *)view).textLabel.textColor = [DAITheme secondaryText];
+    }
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"神豪体验配置";
+    if (section == 1) return @"本场状态";
+    return @"诊断日志";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"开启后在抖音原生礼物面板点嘉年华等任意礼物即可在本机播放官方全屏特效、连击条与公屏消息，底层已硬锁阻断真实送礼请求，绝不扣除真实钻石；需真实送礼时关闭总开关即可。";
+    if (section == 1) return @"重置后将清空当前直播间累计本地贡献，并将虚拟余额恢复为设定值。";
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 5;
+    if (section == 1) return 2;
+    return 2;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    DAIConfig *cfg = [DAIConfig shared];
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            c.selectionStyle = UITableViewCellSelectionStyleNone;
+            c.textLabel.text = @"开启本地刷礼物";
+            c.textLabel.textColor = [DAITheme primaryText];
+            c.detailTextLabel.text = @"原生面板直接送礼，零扣真实钻石";
+            c.detailTextLabel.textColor = [DAITheme secondaryText];
+            c.imageView.image = [DAITheme amberSymbol:@"gift.fill" tint:[DAITheme amberAccent]];
+            c.accessoryView = [DAITheme amberSwitchOn:(cfg.liveLocalGiftEnabled && cfg.hasAcceptedLiveGiftDisclaimer) target:self action:@selector(toggleEnable:)];
+            return c;
+        }
+        if (indexPath.row == 1) {
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+            c.textLabel.text = @"自定义本地钻石数";
+            c.textLabel.textColor = [DAITheme primaryText];
+            c.detailTextLabel.text = [NSString stringWithFormat:@"%@ 钻", DAILGFormatCommas(cfg.liveLocalDiamondCurrent)];
+            c.detailTextLabel.textColor = [DAITheme amberLightText];
+            c.imageView.image = [DAITheme amberSymbol:@"diamond.fill" tint:[DAITheme amberAccent]];
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return c;
+        }
+        if (indexPath.row == 2) {
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+            c.textLabel.text = @"公屏财富等级徽章";
+            c.textLabel.textColor = [DAITheme primaryText];
+            c.detailTextLabel.text = [NSString stringWithFormat:@"Lv.%ld", (long)cfg.liveLocalWealthLevel];
+            c.detailTextLabel.textColor = [UIColor colorWithRed:0.68 green:0.56 blue:0.98 alpha:1.0];
+            c.imageView.image = [DAITheme amberSymbol:@"crown.fill" tint:[UIColor colorWithRed:0.68 green:0.56 blue:0.98 alpha:1.0]];
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return c;
+        }
+        if (indexPath.row == 3) {
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            c.selectionStyle = UITableViewCellSelectionStyleNone;
+            c.textLabel.text = @"同步上「在线观众榜」";
+            c.textLabel.textColor = [DAITheme primaryText];
+            c.detailTextLabel.text = @"刷礼后同步更新右上角榜一与贡献值";
+            c.detailTextLabel.textColor = [DAITheme secondaryText];
+            c.imageView.image = [DAITheme amberSymbol:@"trophy.fill" tint:[DAITheme emeraldAccent]];
+            c.accessoryView = [DAITheme amberSwitchOn:cfg.liveLocalSyncRankEnabled target:self action:@selector(toggleRank:)];
+            return c;
+        }
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        c.textLabel.text = @"神豪进场横幅与大礼播报";
+        c.textLabel.textColor = [DAITheme primaryText];
+        c.detailTextLabel.text = @"进房飘屏与大礼顶部广播（联动小丑模式）";
+        c.detailTextLabel.textColor = [DAITheme secondaryText];
+        c.imageView.image = [DAITheme amberSymbol:@"megaphone.fill" tint:[DAITheme amberAccent]];
+        c.accessoryView = [DAITheme amberSwitchOn:cfg.liveLocalEnterBannerEnabled target:self action:@selector(toggleBanner:)];
+        return c;
+    }
+
+    if (indexPath.section == 1) {
+        if (indexPath.row == 0) {
+            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+            c.textLabel.text = @"神秘 / 稀有礼物捕获库";
+            c.textLabel.textColor = [DAITheme primaryText];
+            c.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个", (unsigned long)[DAILiveLocalGift capturedRareGiftCount]];
+            c.detailTextLabel.textColor = [DAITheme amberLightText];
+            c.imageView.image = [DAITheme amberSymbol:@"sparkles" tint:[UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0]];
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return c;
+        }
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+        c.textLabel.text = @"重置本场贡献与余额";
+        c.textLabel.textColor = [DAITheme primaryText];
+        c.detailTextLabel.text = @"重置";
+        c.detailTextLabel.textColor = [DAITheme coralDanger];
+        c.imageView.image = [DAITheme amberSymbol:@"arrow.counterclockwise.circle.fill" tint:[DAITheme coralDanger]];
+        return c;
+    }
+
+    if (indexPath.row == 0) {
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        c.textLabel.text = @"立即在当前直播间触发进场横幅";
+        c.textLabel.textColor = [DAITheme amberLightText];
+        c.imageView.image = [DAITheme amberSymbol:@"paperplane.fill" tint:[DAITheme amberAccent]];
+        return c;
+    }
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    c.textLabel.text = @"🔍 查看 40.6.0 直播刷礼挂载状态与日志";
+    c.textLabel.textColor = [DAITheme emeraldAccent];
+    c.imageView.image = [DAITheme amberSymbol:@"checkmark.seal.fill" tint:[DAITheme emeraldAccent]];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+
+- (void)toggleEnable:(UISwitch *)sw {
+    if (sw.on && ![DAIConfig shared].hasAcceptedLiveGiftDisclaimer) {
+        [sw setOn:NO animated:YES];
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"🎁 本地刷礼物 · 免责确认"
+                                                                    message:@"本功能仅在本机直播间界面本地渲染礼物特效、连击条、等级徽章与观众榜，绝不扣真实钻石、不向服务器发送真实送礼请求。\n\n严禁利用截图或录屏冒充消费、欺骗主播或他人；一切使用后果由使用者本人承担。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [al addAction:[UIAlertAction actionWithTitle:@"我已知晓并开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [DAIConfig shared].hasAcceptedLiveGiftDisclaimer = YES;
+            [DAIConfig shared].liveLocalGiftEnabled = YES;
+            [DAILiveLocalGift installIfEnabled];
+            [self refreshHeroCard];
+            [self.tableView reloadData];
+        }]];
+        [self presentViewController:al animated:YES completion:nil];
+        return;
+    }
+    [DAIConfig shared].liveLocalGiftEnabled = sw.on;
+    if (sw.on) [DAILiveLocalGift installIfEnabled];
+    [self refreshHeroCard];
+}
+
+- (void)toggleRank:(UISwitch *)sw { [DAIConfig shared].liveLocalSyncRankEnabled = sw.on; [self refreshHeroCard]; }
+- (void)toggleBanner:(UISwitch *)sw { [DAIConfig shared].liveLocalEnterBannerEnabled = sw.on; }
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    DAIConfig *cfg = [DAIConfig shared];
+
+    if (indexPath.section == 0 && indexPath.row == 1) {
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"自定义本地钻石数" message:@"仅本机显示，零扣真钻（0 ~ 999,999,999）" preferredStyle:UIAlertControllerStyleAlert];
+        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.keyboardType = UIKeyboardTypeNumberPad;
+            tf.text = [NSString stringWithFormat:@"%lld", cfg.liveLocalDiamondCurrent];
+        }];
+        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [al addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            long long v = [al.textFields.firstObject.text longLongValue];
+            cfg.liveLocalDiamondConfigured = v;
+            cfg.liveLocalDiamondCurrent = v;
+            [self refreshHeroCard];
+            [self.tableView reloadData];
+        }]];
+        [self presentViewController:al animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 0 && indexPath.row == 2) {
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"公屏财富等级徽章" message:@"输入本机显示的财富等级（1 ~ 75）" preferredStyle:UIAlertControllerStyleAlert];
+        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.keyboardType = UIKeyboardTypeNumberPad;
+            tf.text = [NSString stringWithFormat:@"%ld", (long)cfg.liveLocalWealthLevel];
+        }];
+        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [al addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            NSInteger lv = [al.textFields.firstObject.text integerValue];
+            cfg.liveLocalWealthLevel = lv;
+            [self refreshHeroCard];
+            [self.tableView reloadData];
+        }]];
+        [self presentViewController:al animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 1) {
+        if (indexPath.row == 0) {
+            [self.navigationController pushViewController:[[DAILiveRareGiftVaultVC alloc] init] animated:YES];
+        } else {
+            [DAILiveLocalGift resetSessionContributionAndBalance];
+            [self refreshHeroCard];
+            [self.tableView reloadData];
+            DAILGShowLiveToast(@"已重置本场贡献与虚拟钻石余额");
+        }
+        return;
+    }
+
+    if (indexPath.section == 2) {
+        if (indexPath.row == 0) {
+            [self dismissViewControllerAnimated:YES completion:^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [DAILiveLocalGift triggerLocalEnterBannerNow];
+                });
+            }];
+        } else {
+            NSString *rep = [DAILiveLocalGift hookDiagnosticReport];
+            UIAlertController *al = [UIAlertController alertControllerWithTitle:@"直播本地刷礼 40.6.0 诊断" message:rep preferredStyle:UIAlertControllerStyleAlert];
+            [al addAction:[UIAlertAction actionWithTitle:@"复制日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                [UIPasteboard generalPasteboard].string = rep;
+            }]];
+            [al addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:al animated:YES completion:nil];
+        }
+    }
+}
+
+@end
+
+#pragma mark - Public API
+
+@implementation DAILiveLocalGift
+
++ (void)installIfEnabled {
+    if (![DAIConfig shared].liveLocalGiftEnabled || ![DAIConfig shared].hasAcceptedLiveGiftDisclaimer) return;
+    if (gDAILiveGiftInstalled) return;
+    gDAILiveGiftInstalled = YES;
+    gDAILiveGiftHookLogs = [NSMutableArray array];
+    DAILGInitCollectionsOnce();
+    DAILGInstallVerifiedHooks();
+}
+
++ (BOOL)isCurrentlyActive {
+    return [DAIConfig shared].liveLocalGiftEnabled && [DAIConfig shared].hasAcceptedLiveGiftDisclaimer;
+}
+
++ (NSString *)summaryTextForCurrentConfig {
+    if (![self isCurrentlyActive]) return @"零扣真钻 · 官方全屏特效 / 等级 / 榜一同步";
+    return [NSString stringWithFormat:@"已开启 · %@钻 · Lv.%ld",
+            DAILGFormatCommas([DAIConfig shared].liveLocalDiamondCurrent),
+            (long)[DAIConfig shared].liveLocalWealthLevel];
+}
+
++ (NSUInteger)capturedRareGiftCount {
+    DAILGInitCollectionsOnce();
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    NSUInteger c = gCapturedRareGiftMeta.count;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    return c;
+}
+
++ (long long)currentSessionContribution {
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    long long v = gSessionContribution;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    return v;
+}
+
++ (void)resetSessionContributionAndBalance {
+    os_unfair_lock_lock(&gDAILiveGiftLock);
+    gSessionContribution = 0;
+    gCurrentComboCount = 0;
+    gLastComboGiftID = nil;
+    os_unfair_lock_unlock(&gDAILiveGiftLock);
+    [DAIConfig shared].liveLocalDiamondCurrent = [DAIConfig shared].liveLocalDiamondConfigured;
+}
+
++ (void)triggerLocalEnterBannerNow {
+    if (![self isCurrentlyActive]) {
+        DAILGShowLiveToast(@"请先开启「开启本地刷礼物」开关");
+        return;
+    }
+    DAILGDispatchLocalEnterBanner();
+    DAILGShowLiveToast([NSString stringWithFormat:@"📣 已触发 Lv.%ld 进场横幅（%@）", (long)[DAIConfig shared].liveLocalWealthLevel, DAILGEffectiveDisplayNickname()]);
+}
+
++ (NSString *)hookDiagnosticReport {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"虎渐渐抖音助手 v%@ · 直播本地刷礼自检\n", [DAIConfig pluginVersion]];
+    [out appendString:@"====================================\n"];
+    [out appendFormat:@"开关状态：%@\n", [self isCurrentlyActive] ? @"已开启（真实扣钻已硬锁拦截）" : @"未开启"];
+    [out appendFormat:@"直播间分发器：%@\n", gActiveLiveDispatcher ? NSStringFromClass([gActiveLiveDispatcher class]) : @"尚未进入直播间"];
+    [out appendFormat:@"本场累计贡献：%lld 钻 · 本地送出 %lu 次\n", [self currentSessionContribution], (unsigned long)gLocalGiftsSentCount];
+    [out appendFormat:@"硬锁阻断真实送礼：%lu 次 · 捕获稀有礼物：%lu 个\n", (unsigned long)gRealBillingBlockedCount, (unsigned long)[self capturedRareGiftCount]];
+    [out appendFormat:@"已挂载 40.6.0 节点 (%lu 项)：\n", (unsigned long)gDAILiveGiftHookLogs.count];
+    for (NSString *line in gDAILiveGiftHookLogs) {
+        [out appendFormat:@"%@\n", line];
+    }
+    return out;
+}
+
++ (UIViewController *)createSettingsViewController {
+    return [[DAILiveGiftSettingsVC alloc] init];
+}
+
+@end

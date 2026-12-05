@@ -14,6 +14,37 @@ static NSString * const kDAIRecallContentCacheKey = @"dai_v45_recall_content_cac
 static const NSInteger kDAIRecallBadgeTag = 948791;
 static const char kDAIAssocSavedContentKey = 0;
 static const char kDAIAssocWasRecalledKey = 0;
+static BOOL gDAIRVaultFlushScheduled = NO;
+
+static NSString *DAIRMessageVaultFilePath(void) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+    return [caches stringByAppendingPathComponent:@"dai_im_msg_vault_v103.plist"];
+}
+
+static NSDictionary *DAIRSanitizeDictForPlist(NSDictionary *dict);
+
+static void DAIRScheduleAsyncVaultFlush(void) {
+    if (gDAIRVaultFlushScheduled) return;
+    gDAIRVaultFlushScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), gDAIRecallStateQueue, ^{
+        gDAIRVaultFlushScheduled = NO;
+        if (gDAIMemoryContentMap.count == 0) return;
+        NSMutableDictionary *toSave = [NSMutableDictionary dictionary];
+        NSArray *keys = gDAIMemoryContentMap.allKeys;
+        NSUInteger start = (keys.count > 220) ? (keys.count - 220) : 0;
+        for (NSUInteger i = start; i < keys.count; i++) {
+            NSString *k = keys[i];
+            NSDictionary *v = gDAIMemoryContentMap[k];
+            if ([v isKindOfClass:[NSDictionary class]]) {
+                toSave[k] = DAIRSanitizeDictForPlist(v);
+            }
+        }
+        NSString *path = DAIRMessageVaultFilePath();
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            [toSave writeToFile:path atomically:YES];
+        });
+    });
+}
 
 static BOOL gDAIRecallInstalled = NO;
 static NSMutableArray<NSString *> *gDAIRecallHookLogs = nil;
@@ -61,6 +92,17 @@ static void DAIRInitStateOnce(void) {
         gDAIRecalledKeySet = [NSMutableSet set];
         gDAIRecalledSummaryTexts = [NSMutableSet set];
         gDAIToastedKeySet = [NSMutableSet set];
+
+        // Reload persisted recent IM message vault (last ~220 messages) so offline recalls of already-synced messages still work after app kill!
+        NSDictionary *vaultMap = [NSDictionary dictionaryWithContentsOfFile:DAIRMessageVaultFilePath()];
+        if ([vaultMap isKindOfClass:[NSDictionary class]]) {
+            for (NSString *k in vaultMap) {
+                id v = vaultMap[k];
+                if ([v isKindOfClass:[NSDictionary class]]) {
+                    gDAIMemoryContentMap[k] = v;
+                }
+            }
+        }
 
         // Reload persisted recalled content snapshots (last 60) so re-entering chat after restart still shows original
         NSDictionary *savedMap = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kDAIRecallContentCacheKey];
@@ -299,6 +341,7 @@ static void DAIRCacheValidContent(id msg, NSDictionary *content) {
                 }
             }
         }
+        DAIRScheduleAsyncVaultFlush();
     });
 }
 

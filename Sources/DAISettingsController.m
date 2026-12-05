@@ -13,6 +13,7 @@
 #import "DAIRecallGuard.h"
 #import "DAIMediaSaver.h"
 #import "DAIWorkInspector.h"
+#import "DAILiveLocalGift.h"
 
 static UIColor *DAIAccentTeal(void) {
     return [DAITheme amberAccent];
@@ -1449,10 +1450,11 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
                      @"2. DeepSeek 官方 Key 国内免 VPN 直连；Gemini / GPT 官方接口需非港澳 VPN，或填写第三方中转 URL + Key。"
         },
         @{
-            @"header": @"五、关注清理 · 一键识曲 · 小丑模式",
+            @"header": @"五、关注清理 · 一键识曲 · 小丑模式 · 本地刷礼",
             @"body": @"• 关注清理：排除互关与密友，筛选注销/停更账号（90/180/365 天）并按随机安全间隔批量取关。\n"
                      @"• 一键识曲：自动读取抖音原声或本地提取声纹直连 Shazam，支持跳转网易云 / QQ / Apple Music。\n"
-                     @"• 小丑模式：完成 10 秒阅读并手动输入免责确认语句后解锁。浏览他人主页点击封面右上角「🤡 变身」，仅在本机「我」主页模拟对方资料与作品，不影响他人主页与真实账号；恢复原主页后总开关保持开启。"
+                     @"• 小丑模式：完成 10 秒阅读并手动输入免责确认语句后解锁。浏览他人主页点击封面右上角「🤡 变身」，仅在本机「我」主页模拟对方资料与作品，不影响他人主页与真实账号；恢复原主页后总开关保持开启。\n"
+                     @"• 本地刷礼：开启后在直播间原生礼物面板点任意礼物即可在本机播放官方全屏特效、连击条、公屏消息与财富等级徽章（Lv.1~75），支持进场横幅（联动小丑模式）、榜一同步与稀有礼物捕获库，底层硬锁零扣真钻；需真实送礼时关闭总开关即可。"
         }
     ];
 }
@@ -1493,8 +1495,9 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
     self.releases = @[
         @{
             @"version": @"v1.0.3 · 内测版",
-            @"body": @"• 修复「消息防撤回」顶部通知 4 个 Bug：重启/重进聊天不再对历史老撤回重复弹窗；按全量消息 ID 去重且未缓存原文时不误弹；新通知自动顶替旧条、移至导航栏下方且不拦截点击；自己撤回自己的消息不再误触发防撤回通知\n"
-                     @"• 「运行诊断」新增直播间 IESLive / HTSLive 核心类与方法签名只读探测"
+            @"body": @"• 全新上线「本地刷礼」（直播间本地刷礼物，适配 40.6.0）：支持自定义虚拟钻石余额、原生礼物面板直点播官方全屏特效/连击条/公屏消息、公屏财富等级徽章（Lv.1~75）、在线观众榜榜一同步、神豪进场横幅（联动小丑模式）与神秘/稀有礼物捕获库，底层硬锁阻断真实送礼请求，绝不扣真钻\n"
+                     @"• 升级「消息防撤回」：新增最近 220 条已接收私信本地持久缓存，杀后台/切后台离线期间被撤回的已同步消息重新上线也能恢复；同步修复顶部通知重启重复弹、多条重叠挡点击、同消息二次弹窗与自己撤回误弹等 4 个 Bug\n"
+                     @"• 新增基于 DYYY 开源项目的声明与致谢；「运行诊断」新增直播间 IESLive 只读探测"
         },
         @{
             @"version": @"v1.0.2",
@@ -1766,7 +1769,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 8 : 5;
+    return section == 0 ? 9 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1821,7 +1824,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.detailTextLabel.text = @"Shazam 声纹识曲 · 跳转音乐平台";
             cell.detailTextLabel.textColor = [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"music.note", [UIColor colorWithRed:0.98 green:0.45 blue:0.65 alpha:1.0]);
-        } else {
+        } else if (indexPath.row == 7) {
             cell.textLabel.text = @"小丑模式";
             NSString *jSummary = [DAIJokerProfile activeTargetSummary];
             cell.detailTextLabel.text = jSummary
@@ -1829,6 +1832,12 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
                 : (cfg.jokerEnabled ? @"已开启 · 浏览他人主页点封面 🤡 变身" : @"本机「我」主页模拟，不影响真实资料");
             cell.detailTextLabel.textColor = jSummary ? [DAITheme amberLightText] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"theatermasks.fill", [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1.0]);
+        } else {
+            cell.textLabel.text = @"本地刷礼";
+            BOOL active = [DAILiveLocalGift isCurrentlyActive];
+            cell.detailTextLabel.text = [DAILiveLocalGift summaryTextForCurrentConfig];
+            cell.detailTextLabel.textColor = active ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
+            cell.imageView.image = DAISymbolImage(@"gift.fill", [DAITheme amberAccent]);
         }
         return cell;
     }
@@ -1889,8 +1898,10 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             [self.navigationController pushViewController:[[DAICleanerConfigViewController alloc] init] animated:YES];
         } else if (indexPath.row == 6) {
             [self.navigationController pushViewController:[[DAIMusicConfigViewController alloc] init] animated:YES];
-        } else {
+        } else if (indexPath.row == 7) {
             [self.navigationController pushViewController:[[DAIJokerSettingsViewController alloc] init] animated:YES];
+        } else {
+            [self.navigationController pushViewController:[DAILiveLocalGift createSettingsViewController] animated:YES];
         }
         return;
     }

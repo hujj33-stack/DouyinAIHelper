@@ -13,6 +13,14 @@ static NSString * const kDAIJokerDisclaimerKey       = @"dai_v102_joker_disclaim
 static NSString * const kDAIWorkParserEndpointKey    = @"dai_v102_work_parser_endpoint";
 static NSString * const kDAIWorkParserApiKeyKey      = @"dai_v102_work_parser_api_key";
 
+static NSString * const kDAILiveGiftEnabledKey       = @"dai_v103_live_gift_enabled";
+static NSString * const kDAILiveGiftConfiguredDiaKey = @"dai_v103_live_gift_cfg_diamonds";
+static NSString * const kDAILiveGiftCurrentDiaKey    = @"dai_v103_live_gift_cur_diamonds";
+static NSString * const kDAILiveGiftWealthLevelKey   = @"dai_v103_live_gift_wealth_level";
+static NSString * const kDAILiveGiftSyncRankKey      = @"dai_v103_live_gift_sync_rank";
+static NSString * const kDAILiveGiftEnterBannerKey   = @"dai_v103_live_gift_enter_banner";
+static NSString * const kDAILiveGiftDisclaimerKey    = @"dai_v103_live_gift_disclaimer";
+
 static NSString * const kDAIPlaybackAutoPlayKey      = @"dai_v44_playback_autoplay";
 static NSString * const kDAIPlaybackDefaultRateKey   = @"dai_v44_playback_default_rate";
 static NSString * const kDAIPlaybackFullscreenKey    = @"dai_v451_playback_fullscreen";
@@ -245,6 +253,65 @@ static NSString *DAISanitizeKey(NSString *s) {
 }
 - (void)setWorkParserApiKey:(NSString *)key {
     [[self defaults] setObject:DAITrim(key) forKey:kDAIWorkParserApiKeyKey];
+}
+
+#pragma mark - v1.0.3 Live Room Local Gift Simulation
+
+- (BOOL)liveLocalGiftEnabled {
+    return [[self defaults] boolForKey:kDAILiveGiftEnabledKey];
+}
+- (void)setLiveLocalGiftEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAILiveGiftEnabledKey];
+}
+
+- (long long)liveLocalDiamondConfigured {
+    if ([[self defaults] objectForKey:kDAILiveGiftConfiguredDiaKey] == nil) return 9999999;
+    long long v = [[self defaults] integerForKey:kDAILiveGiftConfiguredDiaKey];
+    return MAX(0, v);
+}
+- (void)setLiveLocalDiamondConfigured:(long long)v {
+    [[self defaults] setInteger:(NSInteger)MAX(0, MIN(999999999LL, v)) forKey:kDAILiveGiftConfiguredDiaKey];
+}
+
+- (long long)liveLocalDiamondCurrent {
+    if ([[self defaults] objectForKey:kDAILiveGiftCurrentDiaKey] == nil) return self.liveLocalDiamondConfigured;
+    long long v = [[self defaults] integerForKey:kDAILiveGiftCurrentDiaKey];
+    return MAX(0, v);
+}
+- (void)setLiveLocalDiamondCurrent:(long long)v {
+    [[self defaults] setInteger:(NSInteger)MAX(0, MIN(999999999LL, v)) forKey:kDAILiveGiftCurrentDiaKey];
+}
+
+- (NSInteger)liveLocalWealthLevel {
+    if ([[self defaults] objectForKey:kDAILiveGiftWealthLevelKey] == nil) return 75;
+    NSInteger lv = [[self defaults] integerForKey:kDAILiveGiftWealthLevelKey];
+    return MAX(1, MIN(75, lv));
+}
+- (void)setLiveLocalWealthLevel:(NSInteger)lv {
+    [[self defaults] setInteger:MAX(1, MIN(75, lv)) forKey:kDAILiveGiftWealthLevelKey];
+}
+
+- (BOOL)liveLocalSyncRankEnabled {
+    if ([[self defaults] objectForKey:kDAILiveGiftSyncRankKey] == nil) return YES;
+    return [[self defaults] boolForKey:kDAILiveGiftSyncRankKey];
+}
+- (void)setLiveLocalSyncRankEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAILiveGiftSyncRankKey];
+}
+
+- (BOOL)liveLocalEnterBannerEnabled {
+    if ([[self defaults] objectForKey:kDAILiveGiftEnterBannerKey] == nil) return YES;
+    return [[self defaults] boolForKey:kDAILiveGiftEnterBannerKey];
+}
+- (void)setLiveLocalEnterBannerEnabled:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAILiveGiftEnterBannerKey];
+}
+
+- (BOOL)hasAcceptedLiveGiftDisclaimer {
+    return [[self defaults] boolForKey:kDAILiveGiftDisclaimerKey];
+}
+- (void)setHasAcceptedLiveGiftDisclaimer:(BOOL)v {
+    [[self defaults] setBool:v forKey:kDAILiveGiftDisclaimerKey];
 }
 
 #pragma mark - v4.4 Verified Playback & Feed Enhancements
