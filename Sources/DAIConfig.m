@@ -32,8 +32,6 @@ static NSString * const kDAIAutoSparkEndMinKey       = @"dai_v104_auto_spark_end
 static NSString * const kDAIAutoSparkShowToastKey    = @"dai_v104_auto_spark_show_toast";
 static NSString * const kDAIAutoSparkShowAllDoneKey  = @"dai_v104_auto_spark_show_all_done";
 static NSString * const kDAIVoiceForwardEnabledKey   = @"dai_v104_voice_forward_enabled";
-static NSString * const kDAIVoiceCustomDurOnKey      = @"dai_v104_voice_custom_dur_on";
-static NSString * const kDAIVoiceCustomDurSecKey     = @"dai_v104_voice_custom_dur_sec";
 static NSString * const kDAIVideoMetaEnabledKey      = @"dai_v104_video_meta_enabled";
 static NSString * const kDAIVideoMetaFontSizeKey     = @"dai_v104_video_meta_font_size";
 static NSString * const kDAIVideoMetaVertOffsetKey   = @"dai_v104_video_meta_vert_offset";
@@ -419,28 +417,13 @@ static NSString *DAISanitizeKey(NSString *s) {
     [[self defaults] setBool:v forKey:kDAIAutoSparkShowAllDoneKey];
 }
 
-#pragma mark - v1.0.4 Voice Forward & Custom Voice Duration (语音转发与自定义时长)
+#pragma mark - v1.0.4 Voice Forward (语音转发)
 
 - (BOOL)voiceForwardEnabled {
     return [[self defaults] boolForKey:kDAIVoiceForwardEnabledKey];
 }
 - (void)setVoiceForwardEnabled:(BOOL)v {
     [[self defaults] setBool:v forKey:kDAIVoiceForwardEnabledKey];
-}
-
-- (BOOL)voiceCustomDurationEnabled {
-    return [[self defaults] boolForKey:kDAIVoiceCustomDurOnKey];
-}
-- (void)setVoiceCustomDurationEnabled:(BOOL)v {
-    [[self defaults] setBool:v forKey:kDAIVoiceCustomDurOnKey];
-}
-
-- (NSInteger)voiceCustomDurationSeconds {
-    NSInteger s = [[self defaults] integerForKey:kDAIVoiceCustomDurSecKey];
-    return (s >= 1 && s <= 999) ? s : 60;
-}
-- (void)setVoiceCustomDurationSeconds:(NSInteger)v {
-    [[self defaults] setInteger:MAX(1, MIN(999, v)) forKey:kDAIVoiceCustomDurSecKey];
 }
 
 #pragma mark - v1.0.4 Feed Video Exact Publish Time & IP/Location Label

@@ -117,10 +117,8 @@ typedef NS_ENUM(NSInteger, DAIButtonSizeStyle) {
 @property (nonatomic, assign) BOOL autoSparkShowToast;
 @property (nonatomic, assign) BOOL autoSparkShowAllDoneToast;
 
-// v1.0.4 Voice Forward & Custom Voice Duration (语音转发与自定义时长 · 对方可见)
+// v1.0.4 Voice Forward (语音转发 · 跨单聊/群聊原生重传)
 @property (nonatomic, assign) BOOL voiceForwardEnabled;
-@property (nonatomic, assign) BOOL voiceCustomDurationEnabled;
-@property (nonatomic, assign) NSInteger voiceCustomDurationSeconds; // 1 ~ 999 秒 (default 60)
 
 // v1.0.4 Feed Video Exact Publish Time & IP/Location Label (播放页文案下方发布时间+属地)
 @property (nonatomic, assign) BOOL videoMetaLabelEnabled;

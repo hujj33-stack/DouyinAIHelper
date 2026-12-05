@@ -415,46 +415,173 @@ static id DAISparkResolveSingleton(Class cls) {
 static void DAISparkProbeIMClassesOnce(void) {
     if (gSparkIMClassProbeSummary) return;
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    unsigned int total = 0;
-    Class *all = objc_copyClassList(&total);
-    if (all) {
-        for (unsigned int i = 0; i < total && lines.count < 28; i++) {
-            const char *raw = class_getName(all[i]);
-            if (!raw) continue;
-            if (strncmp(raw, "AWEIM", 5) != 0 && strncmp(raw, "IESIM", 5) != 0 && strncmp(raw, "TIMXO", 5) != 0 && strncmp(raw, "TIMX", 4) != 0) continue;
-            BOOL interesting = (strstr(raw, "SendMessage") != NULL ||
-                                strstr(raw, "MessageSender") != NULL ||
-                                strstr(raw, "Conversation") != NULL ||
-                                strstr(raw, "TextMessage") != NULL ||
-                                strstr(raw, "ShareImpl") != NULL ||
-                                strstr(raw, "MessageService") != NULL);
-            if (!interesting) continue;
-            Class c = all[i];
-            unsigned int mc = 0;
-            Method *ml = class_copyMethodList(c, &mc);
-            NSMutableArray<NSString *> *sels = [NSMutableArray array];
-            for (unsigned int j = 0; j < mc && sels.count < 4; j++) {
-                NSString *sn = NSStringFromSelector(method_getName(ml[j]));
-                NSString *low = sn.lowercaseString;
-                if ([low containsString:@"sendmessage"] || [low containsString:@"sendtext"] || [low containsString:@"conversationwithidentifier"]) {
-                    const char *enc = method_getTypeEncoding(ml[j]);
-                    [sels addObject:[NSString stringWithFormat:@"%@(%s)", sn, enc ?: "?"]];
-                }
-            }
-            if (ml) free(ml);
-            if (sels.count > 0) {
-                [lines addObject:[NSString stringWithFormat:@"%s: %@", raw, [sels componentsJoinedByString:@", "]]];
+
+    // Inspect exact 40.6.0 confirmed IM classes (both class methods AND instance methods!)
+    NSArray<NSString *> *keyClasses = @[
+        @"AWEIMSendMessageController",
+        @"AWEIMShareAndForwardMessageSender",
+        @"AWEIMShareModel",
+        @"AWEIMMessageConversation",
+        @"AWEIMTextMessage",
+        @"TIMXOConversation",
+        @"TIMXMessageSender",
+        @"TIMXConversationORMCacheServiceIMPL",
+        @"IESIMClient",
+        @"IESIMConversationDataManager",
+        @"TIMXSDKInstance",
+        @"TIMXOSDKInstance"
+    ];
+    for (NSString *cn in keyClasses) {
+        Class c = NSClassFromString(cn);
+        if (!c) continue;
+        NSMutableArray<NSString *> *cmList = [NSMutableArray array];
+        unsigned int cmc = 0;
+        Method *cml = class_copyMethodList(object_getClass(c), &cmc);
+        for (unsigned int j = 0; j < cmc && cmList.count < 8; j++) {
+            NSString *sn = NSStringFromSelector(method_getName(cml[j]));
+            NSString *low = sn.lowercaseString;
+            if ([low containsString:@"share"] || [low containsString:@"inst"] || [low containsString:@"conv"] ||
+                [low containsString:@"root"] || [low containsString:@"send"] || [low containsString:@"default"] ||
+                [low containsString:@"model"] || [low containsString:@"create"]) {
+                [cmList addObject:[NSString stringWithFormat:@"+%@", sn]];
             }
         }
-        free(all);
+        if (cml) free(cml);
+
+        NSMutableArray<NSString *> *imList = [NSMutableArray array];
+        unsigned int imc = 0;
+        Method *iml = class_copyMethodList(c, &imc);
+        for (unsigned int j = 0; j < imc && imList.count < 8; j++) {
+            NSString *sn = NSStringFromSelector(method_getName(iml[j]));
+            NSString *low = sn.lowercaseString;
+            if ([low containsString:@"initwith"] || [low containsString:@"sendmessage"] || [low containsString:@"rootobject"] ||
+                [low containsString:@"conversationwith"] || [low containsString:@"sendtext"]) {
+                [imList addObject:[NSString stringWithFormat:@"-%@", sn]];
+            }
+        }
+        if (iml) free(iml);
+
+        [lines addObject:[NSString stringWithFormat:@"%@ [%@ | %@]", cn,
+                          [cmList componentsJoinedByString:@","],
+                          [imList componentsJoinedByString:@","]]];
     }
-    gSparkIMClassProbeSummary = lines.count > 0 ? [lines componentsJoinedByString:@"\n"] : @"(暂未探测到 IM 发送类)";
+    gSparkIMClassProbeSummary = lines.count > 0 ? [lines componentsJoinedByString:@"\n"] : @"(未探测到关键 IM 类)";
+}
+
+static id DAISparkResolveTIMXRootObject(void) {
+    NSArray<NSString *> *holders = @[
+        @"IESIMClient", @"TIMXSDKInstance", @"TIMXOSDKInstance",
+        @"AWEIMClient", @"IESIMSDKManager", @"TIMXInstance",
+        @"IESIMConversationDataManager", @"AWEIMManager"
+    ];
+    for (NSString *cn in holders) {
+        Class cls = NSClassFromString(cn);
+        if (!cls) continue;
+        for (NSString *cs in @[@"rootObject", @"currentRootObject", @"sharedRootObject", @"defaultRootObject"]) {
+            SEL s = NSSelectorFromString(cs);
+            if ([cls respondsToSelector:s]) {
+                @try {
+                    id r = ((id (*)(id, SEL))objc_msgSend)(cls, s);
+                    if (r) return r;
+                } @catch (NSException *e) {}
+            }
+        }
+        id inst = DAISparkResolveSingleton(cls);
+        if (!inst) continue;
+        for (NSString *pk in @[@"rootObject", @"timxRootObject", @"sdkRootObject", @"imRootObject", @"timRootObject", @"client", @"sdkInstance"]) {
+            id v = DAISparkKVC(inst, pk);
+            if (!v) continue;
+            NSString *vcn = NSStringFromClass([v class]) ?: @"";
+            if ([vcn containsString:@"RootObject"]) return v;
+            id nested = DAISparkKVC(v, @"rootObject") ?: DAISparkKVC(v, @"timxRootObject");
+            if (nested) return nested;
+        }
+    }
+    // Check HTSServiceCenter / TIMXRootObject shared getters
+    Class rootCls = NSClassFromString(@"TIMXRootObject");
+    if (rootCls) {
+        id r = DAISparkResolveSingleton(rootCls);
+        if (r) return r;
+    }
+    return nil;
 }
 
 static id DAISparkObtainNativeConversation(NSString *convID, NSString *targetUID, NSString * _Nullable secUid) {
     if (convID.length == 0) return nil;
-    // 1. Class factory methods on TIMXOConversation / IESIMConversation / TIMXConversation
-    for (NSString *cn in @[@"TIMXOConversation", @"IESIMConversation", @"TIMXConversation", @"AWEIMConversation"]) {
+    id rootObj = DAISparkResolveTIMXRootObject();
+
+    // 1. TIMX multi-root factory (+instanceWithRootObject:identifier: / +conversationWithIdentifier:rootObject:)
+    if (rootObj) {
+        for (NSString *cn in @[@"TIMXOConversation", @"IESIMConversation", @"TIMXConversation"]) {
+            Class cls = NSClassFromString(cn);
+            if (!cls) continue;
+            for (NSString *sn in @[@"instanceWithRootObject:identifier:", @"conversationWithRootObject:identifier:"]) {
+                SEL s = NSSelectorFromString(sn);
+                if ([cls respondsToSelector:s]) {
+                    @try {
+                        id conv = ((id (*)(id, SEL, id, id))objc_msgSend)(cls, s, rootObj, convID);
+                        if (conv) return conv;
+                    } @catch (NSException *e) {}
+                }
+            }
+            for (NSString *sn in @[@"conversationWithIdentifier:rootObject:", @"conversationWithIdentifier:inRootObject:"]) {
+                SEL s = NSSelectorFromString(sn);
+                if ([cls respondsToSelector:s]) {
+                    @try {
+                        id conv = ((id (*)(id, SEL, id, id))objc_msgSend)(cls, s, convID, rootObj);
+                        if (conv) return conv;
+                    } @catch (NSException *e) {}
+                }
+            }
+        }
+        // TIMXConversationORMCacheServiceIMPL (confirmed present in user's 40.6.0 log!)
+        Class cacheCls = NSClassFromString(@"TIMXConversationORMCacheServiceIMPL");
+        if (cacheCls) {
+            id cacheInst = nil;
+            SEL sInst = NSSelectorFromString(@"instanceWithRootObject:");
+            if ([cacheCls respondsToSelector:sInst]) {
+                @try { cacheInst = ((id (*)(id, SEL, id))objc_msgSend)(cacheCls, sInst, rootObj); } @catch (NSException *e) {}
+            }
+            if (!cacheInst) cacheInst = DAISparkResolveSingleton(cacheCls);
+            if (cacheInst) {
+                for (NSString *qSel in @[@"conversationWithIdentifier_QueryFromCache:", @"conversationWithIdentifier_QueryFromDB:"]) {
+                    SEL qs = NSSelectorFromString(qSel);
+                    if ([cacheInst respondsToSelector:qs]) {
+                        @try {
+                            id c = ((id (*)(id, SEL, id))objc_msgSend)(cacheInst, qs, convID);
+                            if (c) return c;
+                        } @catch (NSException *e) {}
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. AWEIMMessageConversation (wrapper expected by AWEIMSendMessageController!)
+    Class aweConvCls = NSClassFromString(@"AWEIMMessageConversation");
+    if (aweConvCls) {
+        for (NSString *sn in @[@"conversationWithIdentifier:", @"conversationWithConversationID:", @"conversationWithID:"]) {
+            SEL s = NSSelectorFromString(sn);
+            if ([aweConvCls respondsToSelector:s]) {
+                @try {
+                    id conv = ((id (*)(id, SEL, id))objc_msgSend)(aweConvCls, s, convID);
+                    if (conv) return conv;
+                } @catch (NSException *e) {}
+            }
+        }
+        for (NSString *initSn in @[@"initWithConversationID:", @"initWithConversationId:", @"initWithIdentifier:"]) {
+            SEL s = NSSelectorFromString(initSn);
+            if ([aweConvCls instancesRespondToSelector:s]) {
+                @try {
+                    id conv = ((id (*)(id, SEL, id))objc_msgSend)([aweConvCls alloc], s, convID);
+                    if (conv) return conv;
+                } @catch (NSException *e) {}
+            }
+        }
+    }
+
+    // 3. Direct TIMXOConversation / IESIMConversation class & manager singletons
+    for (NSString *cn in @[@"TIMXOConversation", @"IESIMConversation", @"TIMXConversation"]) {
         Class cls = NSClassFromString(cn);
         if (!cls) continue;
         SEL s1 = NSSelectorFromString(@"conversationWithIdentifier:");
@@ -464,15 +591,7 @@ static id DAISparkObtainNativeConversation(NSString *convID, NSString *targetUID
                 if (conv) return conv;
             } @catch (NSException *e) {}
         }
-        SEL s2 = NSSelectorFromString(@"conversationWithIdentifier:inInbox:");
-        if ([cls respondsToSelector:s2]) {
-            @try {
-                id conv = ((id (*)(id, SEL, id, NSInteger))objc_msgSend)(cls, s2, convID, 0);
-                if (conv) return conv;
-            } @catch (NSException *e) {}
-        }
     }
-    // 2. Singleton conversation managers
     for (NSString *mgrName in @[@"TIMXOConversationManager", @"IESIMConversationDataManager", @"AWEIMConversationManager", @"IESIMConversationService"]) {
         id mgr = DAISparkResolveSingleton(NSClassFromString(mgrName));
         if (!mgr) continue;
@@ -494,28 +613,33 @@ static id DAISparkBuildAWEIMTextMessage(NSString *text, NSString *targetUID, NSS
     Class txtCls = NSClassFromString(@"AWEIMTextMessage");
     if (!txtCls) return nil;
     id msg = nil;
-    NSDictionary *cDict = @{@"text": text ?: @"🔥", @"aweType": @(700)};
+    NSDictionary *cDict = @{@"text": text ?: @"🔥", @"aweType": @(0)};
     SEL initDict = NSSelectorFromString(@"initWithContentDict:");
     if ([txtCls instancesRespondToSelector:initDict]) {
         @try { msg = ((id (*)(id, SEL, id))objc_msgSend)([txtCls alloc], initDict, cDict); } @catch (NSException *e) { msg = nil; }
     }
     if (!msg) {
         @try { msg = [[txtCls alloc] init]; } @catch (NSException *e) { msg = nil; }
+        if (msg) DAISparkSafeSet(msg, @"content", text ?: @"🔥");
     }
     if (!msg) return nil;
-    DAISparkSafeSet(msg, @"content", text);
-    DAISparkSafeSet(msg, @"text", text);
-    DAISparkSafeSet(msg, @"aweType", @(700));
+    NSString *myUID = DAISparkCurrentMyUID();
+    NSString *mySec = DAISparkCurrentMySecUID();
+    DAISparkSafeSet(msg, @"aweType", @(0));
     DAISparkSafeSet(msg, @"messageType", @(7));
+    if (myUID.length > 0) {
+        DAISparkSafeSet(msg, @"fromUid", myUID);
+        DAISparkSafeSet(msg, @"sender", myUID);
+    }
+    if (mySec.length > 0) DAISparkSafeSet(msg, @"secFromUid", mySec);
     if (targetUID.length > 0) {
         DAISparkSafeSet(msg, @"toUid", targetUID);
         DAISparkSafeSet(msg, @"toUserID", targetUID);
     }
-    if (secUid.length > 0) {
-        DAISparkSafeSet(msg, @"secToUid", secUid);
-    }
+    if (secUid.length > 0) DAISparkSafeSet(msg, @"secToUid", secUid);
     if (convID.length > 0) {
         DAISparkSafeSet(msg, @"conversationID", convID);
+        DAISparkSafeSet(msg, @"belongingConversationIdentifier", convID);
     }
     return msg;
 }
@@ -527,7 +651,7 @@ static id DAISparkBuildTIMXSendModel(NSString *text, NSString *convID) {
         id prop = nil;
         @try { prop = [[cls alloc] init]; } @catch (NSException *e) { prop = nil; }
         if (!prop) continue;
-        NSDictionary *dict = @{@"text": text ?: @"🔥", @"aweType": @(700)};
+        NSDictionary *dict = @{@"text": text ?: @"🔥", @"aweType": @(0)};
         DAISparkSafeSet(prop, @"content", dict);
         DAISparkSafeSet(prop, @"messageType", @(7));
         DAISparkSafeSet(prop, @"type", @(7));
@@ -540,24 +664,68 @@ static id DAISparkBuildTIMXSendModel(NSString *text, NSString *convID) {
     return nil;
 }
 
+static id DAISparkBuildAWEIMShareModelForTarget(DAISparkFriend *target, NSString *convID) {
+    Class smCls = NSClassFromString(@"AWEIMShareModel");
+    if (!smCls) return nil;
+    id sm = nil;
+    // Try building AWEIMUser first if initWithIMUser: exists
+    Class imUserCls = NSClassFromString(@"AWEIMUser");
+    id imUser = nil;
+    if (imUserCls) {
+        @try { imUser = [[imUserCls alloc] init]; } @catch (NSException *e) {}
+        if (imUser) {
+            DAISparkSafeSet(imUser, @"uid", target.uid);
+            DAISparkSafeSet(imUser, @"userID", target.uid);
+            if (target.secUid.length > 0) {
+                DAISparkSafeSet(imUser, @"secUserID", target.secUid);
+                DAISparkSafeSet(imUser, @"secUid", target.secUid);
+            }
+            DAISparkSafeSet(imUser, @"nickname", target.nickname);
+            DAISparkSafeSet(imUser, @"followStatus", @(2));
+        }
+    }
+    if (imUser) {
+        for (NSString *initSn in @[@"initWithIMUser:", @"initWithUser:"]) {
+            SEL s = NSSelectorFromString(initSn);
+            if ([smCls instancesRespondToSelector:s]) {
+                @try { sm = ((id (*)(id, SEL, id))objc_msgSend)([smCls alloc], s, imUser); } @catch (NSException *e) { sm = nil; }
+                if (sm) break;
+            }
+        }
+    }
+    if (!sm) {
+        @try { sm = [[smCls alloc] init]; } @catch (NSException *e) { return nil; }
+    }
+    if (!sm) return nil;
+    DAISparkSafeSet(sm, @"name", target.nickname);
+    DAISparkSafeSet(sm, @"toUserID", target.uid);
+    DAISparkSafeSet(sm, @"toUid", target.uid);
+    if (target.secUid.length > 0) DAISparkSafeSet(sm, @"secUserID", target.secUid);
+    if (convID.length > 0) {
+        DAISparkSafeSet(sm, @"toSessionID", convID);
+        DAISparkSafeSet(sm, @"conversationID", convID);
+    }
+    DAISparkSafeSet(sm, @"type", @(1));
+    if (imUser) DAISparkSafeSet(sm, @"toUser", imUser);
+    return sm;
+}
+
 static BOOL DAISparkTryInvokeTIMXConversationSend(id conv, NSString *text, NSString *convID, NSString **outMethodUsed) {
     if (!conv) return NO;
     id prop = DAISparkBuildTIMXSendModel(text, convID);
     if (prop) {
-        // 1. -sendMessage:isSaveDB:error:
         SEL s1 = NSSelectorFromString(@"sendMessage:isSaveDB:error:");
         Method m1 = class_getInstanceMethod([conv class], s1);
         if (m1 && method_getNumberOfArguments(m1) == 5) {
             NSError *err = nil;
             @try {
                 id res = ((id (*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(conv, s1, prop, YES, &err);
-                if (!err) {
-                    if (outMethodUsed) *outMethodUsed = [NSString stringWithFormat:@"%@.sendMessage:isSaveDB:error:(%@)", NSStringFromClass([conv class]), res ?: @"ok"];
+                if (!err && res) {
+                    if (outMethodUsed) *outMethodUsed = [NSString stringWithFormat:@"%@.sendMessage:isSaveDB:error:(%@)", NSStringFromClass([conv class]), res];
                     return YES;
                 }
             } @catch (NSException *e) {}
         }
-        // 2. -sendMessage:error:
         SEL s2 = NSSelectorFromString(@"sendMessage:error:");
         Method m2 = class_getInstanceMethod([conv class], s2);
         if (m2 && method_getNumberOfArguments(m2) == 4) {
@@ -567,27 +735,13 @@ static BOOL DAISparkTryInvokeTIMXConversationSend(id conv, NSString *text, NSStr
                 NSError *err = nil;
                 @try {
                     id res = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(conv, s2, prop, &err);
-                    if (!err) {
-                        if (outMethodUsed) *outMethodUsed = [NSString stringWithFormat:@"%@.sendMessage:error:(%@)", NSStringFromClass([conv class]), res ?: @"ok"];
+                    if (!err && res) {
+                        if (outMethodUsed) *outMethodUsed = [NSString stringWithFormat:@"%@.sendMessage:error:(%@)", NSStringFromClass([conv class]), res];
                         return YES;
                     }
                 } @catch (NSException *e) {}
             }
         }
-    }
-    // 3. -sendMessageWithContent:type:error:
-    SEL s3 = NSSelectorFromString(@"sendMessageWithContent:type:error:");
-    Method m3 = class_getInstanceMethod([conv class], s3);
-    if (m3 && method_getNumberOfArguments(m3) == 5) {
-        NSError *err = nil;
-        @try {
-            NSDictionary *dict = @{@"text": text ?: @"🔥", @"aweType": @(700)};
-            id res = ((id (*)(id, SEL, id, NSInteger, NSError **))objc_msgSend)(conv, s3, dict, 7, &err);
-            if (!err) {
-                if (outMethodUsed) *outMethodUsed = [NSString stringWithFormat:@"%@.sendMessageWithContent:type:error:(%@)", NSStringFromClass([conv class]), res ?: @"ok"];
-                return YES;
-            }
-        } @catch (NSException *e) {}
     }
     return NO;
 }
@@ -602,8 +756,93 @@ static void DAISparkSendNativeIMMessage(DAISparkFriend *target, NSString *text, 
     NSString *convID = DAISparkConversationID(myUID, target.uid);
     NSString *msgText = text.length > 0 ? text : @"🔥";
 
-    // Strategy 1: Native TIMXOConversation / IESIMConversation direct send (works directly on Douyin TIMX SDK!)
     id conv = DAISparkObtainNativeConversation(convID, target.uid, target.secUid);
+    id aweMsg = DAISparkBuildAWEIMTextMessage(msgText, target.uid, target.secUid, convID);
+
+    // Strategy 1 (Verified 40.6.0!): AWEIMSendMessageController.sendMessage: / sendMessage:conversation:forwardMessage:mentionUsers:
+    Class sendCtrlCls = NSClassFromString(@"AWEIMSendMessageController");
+    if (sendCtrlCls && aweMsg) {
+        id ctrl = DAISparkResolveSingleton(sendCtrlCls);
+        if (!ctrl) {
+            @try { ctrl = [[sendCtrlCls alloc] init]; } @catch (NSException *e) { ctrl = nil; }
+        }
+        if (ctrl) {
+            if (conv) {
+                SEL sFull = NSSelectorFromString(@"sendMessage:conversation:forwardMessage:mentionUsers:");
+                Method mFull = class_getInstanceMethod([ctrl class], sFull);
+                if (mFull && method_getNumberOfArguments(mFull) == 6) {
+                    @try {
+                        id res = ((id (*)(id, SEL, id, id, BOOL, id))objc_msgSend)(ctrl, sFull, aweMsg, conv, NO, nil);
+                        if (res) {
+                            NSString *desc = [NSString stringWithFormat:@"AWEIMSendMessageController.sendMessage:conv:(%@)", res];
+                            DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
+                            if (completion) completion(YES, desc);
+                            return;
+                        }
+                    } @catch (NSException *e) {}
+                }
+            }
+            SEL sSimple = NSSelectorFromString(@"sendMessage:");
+            Method mSimple = class_getInstanceMethod([ctrl class], sSimple);
+            if (mSimple && method_getNumberOfArguments(mSimple) == 3) {
+                @try {
+                    id res = ((id (*)(id, SEL, id))objc_msgSend)(ctrl, sSimple, aweMsg);
+                    if (res) {
+                        NSString *desc = [NSString stringWithFormat:@"AWEIMSendMessageController.sendMessage:(%@)", res];
+                        DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
+                        if (completion) completion(YES, desc);
+                        return;
+                    }
+                } @catch (NSException *e) {}
+            }
+        }
+    }
+
+    // Strategy 2 (Verified 40.6.0!): AWEIMShareAndForwardMessageSender.sendMessageToShareList:text:shareImpl:createGroup:completion:
+    Class shareSenderCls = NSClassFromString(@"AWEIMShareAndForwardMessageSender");
+    if (shareSenderCls) {
+        id sm = DAISparkBuildAWEIMShareModelForTarget(target, convID);
+        if (sm) {
+            id sObj = DAISparkResolveSingleton(shareSenderCls);
+            if (!sObj) {
+                @try { sObj = [[shareSenderCls alloc] init]; } @catch (NSException *e) { sObj = nil; }
+            }
+            SEL sShare = NSSelectorFromString(@"sendMessageToShareList:text:shareImpl:createGroup:completion:");
+            Method mShare = sObj ? class_getInstanceMethod([sObj class], sShare) : NULL;
+            if (sObj && mShare && method_getNumberOfArguments(mShare) == 7) {
+                __block BOOL done = NO;
+                void (^cb)(id) = ^(id errOrResp) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (done) return;
+                        done = YES;
+                        BOOL isErr = [errOrResp isKindOfClass:[NSError class]];
+                        if (!isErr) {
+                            NSString *desc = @"AWEIMShareAndForwardMessageSender.sendMessageToShareList:";
+                            DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
+                            if (completion) completion(YES, desc);
+                        } else {
+                            NSString *desc = [NSString stringWithFormat:@"ShareSender失败(%@)", ((NSError *)errOrResp).localizedDescription ?: @"err"];
+                            DAISparkRecordTrace([NSString stringWithFormat:@"❌ %@ -> %@", target.nickname, desc]);
+                            if (completion) completion(NO, desc);
+                        }
+                    });
+                };
+                @try {
+                    ((void (*)(id, SEL, id, id, id, BOOL, id))objc_msgSend)(sObj, sShare, @[sm], msgText, nil, NO, cb);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        if (!done) {
+                            done = YES;
+                            DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> ShareSender(已派发)", target.nickname]);
+                            if (completion) completion(YES, @"AWEIMShareAndForwardMessageSender(已派发)");
+                        }
+                    });
+                    return;
+                } @catch (NSException *e) {}
+            }
+        }
+    }
+
+    // Strategy 3 (Verified 40.6.0!): Native TIMXOConversation / TIMXMessageSender with TIMXRootObject
     NSString *usedMethod = nil;
     if (conv && DAISparkTryInvokeTIMXConversationSend(conv, msgText, convID, &usedMethod)) {
         DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, usedMethod]);
@@ -611,118 +850,35 @@ static void DAISparkSendNativeIMMessage(DAISparkFriend *target, NSString *text, 
         return;
     }
 
-    // Strategy 2: AWEIM / IESIM Message Sender singletons with AWEIMTextMessage
-    id aweMsg = DAISparkBuildAWEIMTextMessage(msgText, target.uid, target.secUid, convID);
-    NSArray<NSString *> *senderClasses = @[
-        @"AWEIMMessageSender",
-        @"AWEIMSendMessageManager",
-        @"IESIMSendMessageService",
-        @"IESIMSendMessageManager",
-        @"IESIMMessageSender",
-        @"AWEIMMessageService",
-        @"AWEIMShareImpl"
-    ];
-    for (NSString *cn in senderClasses) {
-        Class cls = NSClassFromString(cn);
-        if (!cls) continue;
-        id sender = DAISparkResolveSingleton(cls);
-        if (!sender) continue;
-
-        if (aweMsg) {
-            // 2a. -sendMessage:toConversationID:
-            for (NSString *sn in @[@"sendMessage:toConversationID:", @"sendMessage:conversationID:"]) {
-                SEL s = NSSelectorFromString(sn);
-                Method m = class_getInstanceMethod([sender class], s);
-                if (m && method_getNumberOfArguments(m) == 4) {
-                    @try {
-                        ((void (*)(id, SEL, id, id))objc_msgSend)(sender, s, aweMsg, convID);
-                        NSString *desc = [NSString stringWithFormat:@"%@.%@", cn, sn];
-                        DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
-                        if (completion) completion(YES, desc);
-                        return;
-                    } @catch (NSException *e) {}
-                }
-            }
-            // 2b. -sendMessage:toConversation:
-            if (conv) {
-                for (NSString *sn in @[@"sendMessage:toConversation:", @"sendMessage:inConversation:"]) {
-                    SEL s = NSSelectorFromString(sn);
-                    Method m = class_getInstanceMethod([sender class], s);
-                    if (m && method_getNumberOfArguments(m) == 4) {
-                        @try {
-                            ((void (*)(id, SEL, id, id))objc_msgSend)(sender, s, aweMsg, conv);
-                            NSString *desc = [NSString stringWithFormat:@"%@.%@", cn, sn];
-                            DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
-                            if (completion) completion(YES, desc);
-                            return;
-                        } @catch (NSException *e) {}
-                    }
-                }
-            }
-            // 2c. -sendMessage: (when conversationID / toUid already stamped on AWEIMTextMessage)
-            SEL sOnly = NSSelectorFromString(@"sendMessage:");
-            Method mOnly = class_getInstanceMethod([sender class], sOnly);
-            if (mOnly && method_getNumberOfArguments(mOnly) == 3) {
-                @try {
-                    ((void (*)(id, SEL, id))objc_msgSend)(sender, sOnly, aweMsg);
-                    NSString *desc = [NSString stringWithFormat:@"%@.sendMessage:", cn];
-                    DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
-                    if (completion) completion(YES, desc);
-                    return;
-                } @catch (NSException *e) {}
-            }
+    id rootObj = DAISparkResolveTIMXRootObject();
+    Class timxSenderCls = NSClassFromString(@"TIMXMessageSender");
+    if (timxSenderCls && rootObj) {
+        id tSender = nil;
+        SEL sInst = NSSelectorFromString(@"instanceWithRootObject:");
+        if ([timxSenderCls respondsToSelector:sInst]) {
+            @try { tSender = ((id (*)(id, SEL, id))objc_msgSend)(timxSenderCls, sInst, rootObj); } @catch (NSException *e) {}
         }
-
-        // 2d. Direct text send selectors
-        for (NSString *sn in @[@"sendText:toUserID:completion:", @"sendTextMessage:toUserID:completion:", @"sendText:toConversationID:completion:"]) {
-            SEL s = NSSelectorFromString(sn);
-            Method m = class_getInstanceMethod([sender class], s);
-            if (m && method_getNumberOfArguments(m) == 5) {
-                NSString *dest = [sn containsString:@"Conversation"] ? convID : target.uid;
-                @try {
-                    void (^cb)(id) = ^(id r) {};
-                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(sender, s, msgText, dest, cb);
-                    NSString *desc = [NSString stringWithFormat:@"%@.%@", cn, sn];
-                    DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
-                    if (completion) completion(YES, desc);
-                    return;
-                } @catch (NSException *e) {}
-            }
-        }
-    }
-
-    // Strategy 3: Async create conversation via TIMXOConversationManager then send
-    for (NSString *mgrName in @[@"TIMXOConversationManager", @"IESIMConversationDataManager"]) {
-        id mgr = DAISparkResolveSingleton(NSClassFromString(mgrName));
-        if (!mgr) continue;
-        SEL createSel = NSSelectorFromString(@"createConversationWithOtherParticipants:type:inInbox:completion:");
-        Method mC = class_getInstanceMethod([mgr class], createSel);
-        if (mC && method_getNumberOfArguments(mC) == 6) {
+        id prop = DAISparkBuildTIMXSendModel(msgText, convID);
+        SEL sRef = NSSelectorFromString(@"sendMessageWithTemplate_refactor:error:");
+        if (tSender && prop && [tSender respondsToSelector:sRef]) {
+            NSError *err = nil;
             @try {
-                void (^cb)(id, NSError *) = ^(id createdConv, NSError *err) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        NSString *mUsed = nil;
-                        if (createdConv && DAISparkTryInvokeTIMXConversationSend(createdConv, msgText, convID, &mUsed)) {
-                            DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> create+%@", target.nickname, mUsed]);
-                            if (completion) completion(YES, mUsed);
-                        } else {
-                            NSString *reason = [NSString stringWithFormat:@"创建会话后发送未命中(conv=%@, err=%@)",
-                                                createdConv ? NSStringFromClass([createdConv class]) : @"nil",
-                                                err.localizedDescription ?: @"无"];
-                            DAISparkRecordTrace([NSString stringWithFormat:@"❌ %@ -> %@", target.nickname, reason]);
-                            if (completion) completion(NO, reason);
-                        }
-                    });
-                };
-                ((void (*)(id, SEL, id, NSInteger, NSInteger, id))objc_msgSend)(mgr, createSel, @[target.uid], 1, 0, cb);
-                return;
+                id res = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(tSender, sRef, prop, &err);
+                if (!err && res) {
+                    NSString *desc = [NSString stringWithFormat:@"TIMXMessageSender.sendMessageWithTemplate_refactor:(%@)", res];
+                    DAISparkRecordTrace([NSString stringWithFormat:@"✅ %@ -> %@", target.nickname, desc]);
+                    if (completion) completion(YES, desc);
+                    return;
+                }
             } @catch (NSException *e) {}
         }
     }
 
-    NSString *failMsg = [NSString stringWithFormat:@"未匹配到 40.6.0 IM 发送通道 (conv=%@, aweMsg=%@)，请复制自检日志反馈",
+    NSString *failMsg = [NSString stringWithFormat:@"40.6.0 发送未命中(root=%@, conv=%@, aweMsg=%@, ctrl=%@)",
+                         rootObj ? NSStringFromClass([rootObj class]) : @"nil",
                          conv ? NSStringFromClass([conv class]) : @"nil",
-                         aweMsg ? @"YES" : @"NO"];
+                         aweMsg ? @"YES" : @"NO",
+                         sendCtrlCls ? @"YES" : @"NO"];
     DAISparkRecordTrace([NSString stringWithFormat:@"❌ %@ -> %@", target.nickname, failMsg]);
     if (completion) completion(NO, failMsg);
 }

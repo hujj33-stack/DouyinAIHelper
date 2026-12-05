@@ -1448,7 +1448,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             @"body": @"• 播放增强：支持自动连播、默认倍速（1.25x~2.0x）、首页沉浸全屏（透明底栏）、防双指误触清屏、过滤广告/直播间/低赞视频（附挂载自检）。\n"
                      @"• 防误触与直播人数：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认，独立开关按需开启；「直播显示实时人数」可直接将直播间右上角原生人数改为精确实时在线人数。\n"
                      @"• 自动续火花：自动读取登录 ID 并扫描互关好友，手动勾选发送对象（含底部一键测试发送）；一天最多发一次，仅在用户设定的允许时段内自动发送；上号检测与发送结果通过防重叠顶部队列陆续提示。\n"
-                     @"• 语音转发与时长：先点播语音缓存本地原声，长按语音气泡点「🎙️ 转发语音」提取原音频，切到任意好友单聊或群聊点浮条「发送」（或轻按「按住说话」1秒松手）即可走原生通道重传原声；支持自定义语音时长（1~999秒），对方聊天界面也能看见修改后的时长。\n"
+                     @"• 语音转发：先点播语音缓存本地原声，长按语音气泡点「🎙️ 转发语音」提取原音频，切到任意好友单聊或群聊点浮条「发送」（或轻按「按住说话」1秒松手）即可走原生通道重传原声。\n"
                      @"• 发布时间与属地：在播放页视频文案正下方、底部进度条上方，以无边框柔和浅灰白小字显示精确到秒的发布时间与 IP 属地/定位（内置全国省市区 adcode 表，零额外联网），支持字体大小与垂直间距微调及轻点一键复制。\n"
                      @"• 消息防撤回：关闭时零挂载；开启后透传全部正常私信，对方撤回时保留原内容、在气泡旁显示琥珀色「已防撤回」标签并归档最近 100 条记录。"
         },
@@ -1504,7 +1504,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
         @{
             @"version": @"v1.0.4",
             @"body": @"• 全新上线「发布时间与属地」：在播放页文案正下方、底部进度条上方无边框原生样式显示精确到秒发布时间 + IP 属地/省市区定位（内置全国省市区 adcode 映射表，零额外联网），支持字号/间距微调、轻点一键复制与当前视频原始字段自检\n"
-                     @"• 全新上线「语音转发与时长」：长按语音气泡自动注入「🎙️ 转发语音」按钮，提取本地缓存原音频走原生上传通道发往任意单聊/群聊（支持浮条一键发送与录音原声替换双通道）；支持自定义语音时长（1~999秒），对方也能看见修改后的时长\n"
+                     @"• 全新上线「语音转发」：长按语音气泡自动注入「🎙️ 转发语音」按钮，提取本地缓存原音频走原生上传通道发往任意单聊/群聊（支持浮条一键发送与录音原声替换双通道）\n"
                      @"• 全新上线「自动续火花」：自动获取当前登录 ID，扫描并由用户勾选互关好友（勾选页底部支持一键测试发送）；一天仅发一次，支持自定义允许自动发送的时间段（时段外不发送）；每次上号顶部检测提示框与逐条发送成功提示采用防重叠队列陆续显示\n"
                      @"• 新增「防误触与直播人数」模块：支持关注二次确认、点赞二次确认（含双击点赞）、收藏二次确认（带防误拦保护，不拦顶部关注标签与主页统计数）\n"
                      @"• 新增「直播显示实时人数」：开启后直接修改直播间右上角原生人数显示为精确实时在线人数，不再折叠为模糊万字\n"
@@ -1961,7 +1961,7 @@ static NSString *DAIKeyGuideTextForProvider(DAIProvider provider) {
             cell.detailTextLabel.textColor = cfg.autoSparkEnabled ? [DAITheme emeraldAccent] : [DAITheme secondaryText];
             cell.imageView.image = DAISymbolImage(@"flame.fill", [DAITheme coralDanger]);
         } else if (indexPath.row == 11) {
-            cell.textLabel.text = @"语音转发与时长";
+            cell.textLabel.text = @"语音转发";
             BOOL vOn = [DAIVoiceForwarder hasAnyVoiceFeatureEnabled];
             cell.detailTextLabel.text = [DAIVoiceForwarder summaryTextForCurrentConfig];
             cell.detailTextLabel.textColor = vOn ? [DAITheme emeraldAccent] : [DAITheme secondaryText];

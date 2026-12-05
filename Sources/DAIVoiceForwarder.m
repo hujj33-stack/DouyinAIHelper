@@ -27,7 +27,6 @@ static double gLastCapturedMsgDurationSec = 0;
 // Currently staged voice ready to forward
 static NSString *gStagedVoiceFilePath = nil;
 static double gStagedVoiceRealDurationSec = 0;
-static NSInteger gStagedVoiceOverrideSec = 0; // 0 = use real (or global custom if enabled)
 static BOOL gStagedVoiceArmedForRecordSwap = NO;
 
 // Floating UI overlays
@@ -35,7 +34,6 @@ static __weak UIButton *gActiveMenuForwardBtn = nil;
 static __weak UIView *gActiveMenuHostView = nil;
 static __weak UIView *gStagedFloatingBar = nil;
 static __weak UILabel *gStagedBarInfoLabel = nil;
-static __weak UIButton *gStagedBarDurBtn = nil;
 static __weak UIViewController *gLastActiveChatVC = nil;
 static NSString *gLastRecordedTempPath = nil;
 
@@ -140,21 +138,6 @@ static double DAIVFMeasureAudioDurationSec(NSString *path) {
         }
     } @catch (NSException *e) {}
     return 0;
-}
-
-static NSInteger DAIVFEffectiveTargetDurationSeconds(double fallbackRealSec) {
-    if (gStagedVoiceOverrideSec > 0) return gStagedVoiceOverrideSec;
-    DAIConfig *cfg = [DAIConfig shared];
-    if (cfg.voiceCustomDurationEnabled && cfg.voiceCustomDurationSeconds > 0) {
-        return cfg.voiceCustomDurationSeconds;
-    }
-    NSInteger realInt = (NSInteger)llround(fallbackRealSec);
-    return MAX(1, realInt);
-}
-
-static BOOL DAIVFIsOutgoingAudioDurationPatchActive(void) {
-    return (gStagedVoiceArmedForRecordSwap && gStagedVoiceFilePath.length > 0) ||
-           [DAIConfig shared].voiceCustomDurationEnabled;
 }
 
 static NSString *DAIVFSnapshotFileToStaging(NSString *srcPath, NSString *prefix) {
@@ -264,8 +247,6 @@ static void DAIVFExtractFromVoiceMessageObject(id msg) {
     os_unfair_lock_unlock(&gVoiceLock);
 }
 
-#pragma mark - Runtime Probe & Outgoing Duration Patch (Recipient-Visible!)
-
 static void DAIVFProbeVoiceClassesOnce(void) {
     if (gVoiceRuntimeProbeSummary) return;
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -288,7 +269,7 @@ static void DAIVFProbeVoiceClassesOnce(void) {
             for (unsigned int j = 0; j < mc && sels.count < 4; j++) {
                 NSString *sn = NSStringFromSelector(method_getName(ml[j]));
                 NSString *low = sn.lowercaseString;
-                if ([low containsString:@"send"] || [low containsString:@"record"] || [low containsString:@"duration"] || [low containsString:@"play"]) {
+                if ([low containsString:@"send"] || [low containsString:@"record"] || [low containsString:@"play"]) {
                     [sels addObject:sn];
                 }
             }
@@ -302,34 +283,6 @@ static void DAIVFProbeVoiceClassesOnce(void) {
     gVoiceRuntimeProbeSummary = lines.count > 0 ? [lines componentsJoinedByString:@"\n"] : @"(未探测到语音相关类)";
 }
 
-static NSDictionary *DAIVFPatchVoiceContentDictIfNeeded(NSDictionary *dict) {
-    if (![dict isKindOfClass:[NSDictionary class]]) return dict;
-    if (!DAIVFIsOutgoingAudioDurationPatchActive()) return dict;
-
-    // Only patch dictionaries that clearly represent a voice/audio IM message!
-    BOOL looksVoice = (dict[@"duration"] != nil &&
-                       (dict[@"skey"] != nil || dict[@"resource_url"] != nil || dict[@"url"] != nil ||
-                        dict[@"codec"] != nil || dict[@"md5"] != nil || dict[@"audio_md5"] != nil ||
-                        dict[@"average_power"] != nil || dict[@"voice_id"] != nil));
-    if (!looksVoice) return dict;
-
-    NSInteger targetSec = DAIVFEffectiveTargetDurationSeconds(gStagedVoiceRealDurationSec > 0 ? gStagedVoiceRealDurationSec : 5.0);
-    id rawDur = dict[@"duration"];
-    double origVal = [rawDur respondsToSelector:@selector(doubleValue)] ? [rawDur doubleValue] : 0;
-    // Preserve server's expected unit (milliseconds vs seconds)
-    BOOL usesMs = (origVal >= 500.0 || ([rawDur isKindOfClass:[NSNumber class]] && origVal == 0));
-    // In Douyin TIMX audio content JSON, `duration` is milliseconds (e.g. 5000 = 5s) when >= 500, or seconds if float < 100
-    long long patchedVal = usesMs ? ((long long)targetSec * 1000LL) : (long long)targetSec;
-
-    NSMutableDictionary *mut = [dict mutableCopy];
-    mut[@"duration"] = @(patchedVal);
-    if (mut[@"audio_duration"] != nil) {
-        mut[@"audio_duration"] = @(patchedVal);
-    }
-    DAIVFTrace([NSString stringWithFormat:@"⏱ 已改写发出语音时长 -> %ld秒 (原值=%.0f, 写入=%lld)", (long)targetSec, origVal, patchedVal]);
-    return mut;
-}
-
 #pragma mark - Step 3: Native Re-Upload Sender (Across Any DM or Group Chat!)
 
 static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC, NSString *stagedPath, NSInteger durationSec, NSString **outDetail) {
@@ -338,7 +291,6 @@ static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC
         return NO;
     }
 
-    // Collect candidate controllers inside active chat VC (chatVC, inputVC, audioController, messageSender)
     NSMutableArray *targets = [NSMutableArray array];
     if (chatVC) {
         [targets addObject:chatVC];
@@ -351,7 +303,7 @@ static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC
         }
     }
 
-    // Route 1: Direct native chat/input VC voice-send methods (exact same pipeline as releasing Record button!)
+    // Route 1: Direct native chat/input VC voice-send methods
     NSArray<NSString *> *twoArgPathDurSels = @[
         @"sendAudioMessageWithFilePath:duration:",
         @"sendAudioMessageWithPath:duration:",
@@ -384,7 +336,7 @@ static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC
         }
     }
 
-    // Route 2: Build AWEIMAudioMessage with localFilePath & dispatch via active conversation / AWEIMMessageSender
+    // Route 2: Build AWEIMAudioMessage with localFilePath & dispatch via AWEIMSendMessageController
     Class audioMsgCls = NSClassFromString(@"AWEIMAudioMessage") ?: NSClassFromString(@"IESIMAudioMessage");
     NSString *convID = nil;
     id convObj = nil;
@@ -406,44 +358,46 @@ static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC
             DAIVFSafeSet(amsg, @"audioDuration", @(durationSec));
             if (convID.length > 0) DAIVFSafeSet(amsg, @"conversationID", convID);
 
-            for (NSString *senderClsName in @[@"AWEIMMessageSender", @"AWEIMSendMessageManager", @"IESIMSendMessageService", @"IESIMMessageSender"]) {
-                Class sCls = NSClassFromString(senderClsName);
-                if (!sCls) continue;
-                id sender = nil;
-                for (NSString *sh in @[@"sharedInstance", @"sharedManager", @"sharedService", @"defaultManager"]) {
+            Class sendCtrlCls = NSClassFromString(@"AWEIMSendMessageController");
+            if (sendCtrlCls) {
+                id ctrl = nil;
+                for (NSString *sh in @[@"sharedInstance", @"sharedController", @"defaultController"]) {
                     SEL ss = NSSelectorFromString(sh);
-                    if ([sCls respondsToSelector:ss]) {
-                        @try { sender = ((id (*)(id, SEL))objc_msgSend)(sCls, ss); } @catch (NSException *e) {}
-                        if (sender) break;
+                    if ([sendCtrlCls respondsToSelector:ss]) {
+                        @try { ctrl = ((id (*)(id, SEL))objc_msgSend)(sendCtrlCls, ss); } @catch (NSException *e) {}
+                        if (ctrl) break;
                     }
                 }
-                if (!sender) continue;
-                for (NSString *sn in @[@"sendMessage:toConversationID:", @"sendMessage:toConversation:", @"sendMessage:"]) {
-                    SEL s = NSSelectorFromString(sn);
-                    Method m = class_getInstanceMethod([sender class], s);
-                    if (!m) continue;
-                    unsigned int na = method_getNumberOfArguments(m);
-                    @try {
-                        if (na == 4 && [sn containsString:@"ID"] && convID.length > 0) {
-                            ((void (*)(id, SEL, id, id))objc_msgSend)(sender, s, amsg, convID);
-                            if (outDetail) *outDetail = [NSString stringWithFormat:@"%@.%@", senderClsName, sn];
-                            return YES;
-                        } else if (na == 4 && convObj) {
-                            ((void (*)(id, SEL, id, id))objc_msgSend)(sender, s, amsg, convObj);
-                            if (outDetail) *outDetail = [NSString stringWithFormat:@"%@.%@", senderClsName, sn];
-                            return YES;
-                        } else if (na == 3) {
-                            ((void (*)(id, SEL, id))objc_msgSend)(sender, s, amsg);
-                            if (outDetail) *outDetail = [NSString stringWithFormat:@"%@.%@", senderClsName, sn];
-                            return YES;
-                        }
-                    } @catch (NSException *e) {}
+                if (!ctrl) {
+                    @try { ctrl = [[sendCtrlCls alloc] init]; } @catch (NSException *e) {}
+                }
+                if (ctrl) {
+                    SEL sConv = NSSelectorFromString(@"sendMessage:conversation:forwardMessage:mentionUsers:");
+                    if (convObj && [ctrl respondsToSelector:sConv]) {
+                        @try {
+                            id r = ((id (*)(id, SEL, id, id, BOOL, id))objc_msgSend)(ctrl, sConv, amsg, convObj, NO, nil);
+                            if (r) {
+                                if (outDetail) *outDetail = @"AWEIMSendMessageController.sendMessage:conversation:...";
+                                return YES;
+                            }
+                        } @catch (NSException *e) {}
+                    }
+                    SEL s1 = NSSelectorFromString(@"sendMessage:");
+                    if ([ctrl respondsToSelector:s1]) {
+                        @try {
+                            id r = ((id (*)(id, SEL, id))objc_msgSend)(ctrl, s1, amsg);
+                            if (r) {
+                                if (outDetail) *outDetail = @"AWEIMSendMessageController.sendMessage:";
+                                return YES;
+                            }
+                        } @catch (NSException *e) {}
+                    }
                 }
             }
         }
     }
 
-    if (outDetail) *outDetail = @"已就绪（请轻按一下当前聊天的「按住说话」1秒松手，插件将自动替换为已提取的原声语音并走原生通道上传！）";
+    if (outDetail) *outDetail = @"已就绪：轻按一下当前聊天的「按住说话」1秒松手，插件将自动替换为已提取的原声语音并走原生通道上传！";
     return NO;
 }
 
@@ -452,7 +406,6 @@ static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC
 @interface DAIVoiceBarActions : NSObject
 + (instancetype)shared;
 - (void)menuForwardBtnTapped;
-- (void)barChangeDurationTapped;
 - (void)barSendHereTapped;
 - (void)barCloseTapped;
 @end
@@ -460,7 +413,6 @@ static BOOL DAIVFDispatchStagedVoiceToChatVC(UIViewController * _Nullable chatVC
 static void DAIVFDismissStagedBar(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gStagedVoiceArmedForRecordSwap = NO;
-        gStagedVoiceOverrideSec = 0;
         UIView *bar = gStagedFloatingBar;
         gStagedFloatingBar = nil;
         if (bar) {
@@ -478,9 +430,9 @@ static void DAIVFRefreshStagedBarUI(void) {
         UIWindow *win = [DAIVideoExtractor activeKeyWindow];
         if (!win) return;
 
-        NSInteger effSec = DAIVFEffectiveTargetDurationSeconds(gStagedVoiceRealDurationSec);
+        NSInteger realSec = MAX(1, (NSInteger)llround(gStagedVoiceRealDurationSec));
         if (!gStagedFloatingBar) {
-            CGFloat w = MIN(win.bounds.size.width - 24.0, 360.0);
+            CGFloat w = MIN(win.bounds.size.width - 24.0, 356.0);
             CGFloat topY = MAX(24.0, win.safeAreaInsets.top) + 6.0;
             UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(floor((win.bounds.size.width - w) * 0.5), topY, w, 46.0)];
             bar.backgroundColor = [UIColor colorWithRed:0.10 green:0.10 blue:0.13 alpha:0.96];
@@ -492,23 +444,13 @@ static void DAIVFRefreshStagedBarUI(void) {
             bar.layer.shadowOffset = CGSizeMake(0, 6);
             bar.layer.shadowRadius = 14.0;
 
-            UILabel *info = [[UILabel alloc] initWithFrame:CGRectMake(12.0, 0, w - 188.0, 46.0)];
+            UILabel *info = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 0, w - 126.0, 46.0)];
             info.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
             info.textColor = [DAITheme primaryText];
             info.adjustsFontSizeToFitWidth = YES;
             info.minimumScaleFactor = 0.78;
             [bar addSubview:info];
             gStagedBarInfoLabel = info;
-
-            UIButton *durBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-            durBtn.frame = CGRectMake(w - 172.0, 8.0, 62.0, 30.0);
-            durBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-            durBtn.layer.cornerRadius = 9.0;
-            [durBtn setTitleColor:[DAITheme amberLightText] forState:UIControlStateNormal];
-            durBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
-            [durBtn addTarget:[DAIVoiceBarActions shared] action:@selector(barChangeDurationTapped) forControlEvents:UIControlEventTouchUpInside];
-            [bar addSubview:durBtn];
-            gStagedBarDurBtn = durBtn;
 
             UIButton *sendBtn = [UIButton buttonWithType:UIButtonTypeSystem];
             sendBtn.frame = CGRectMake(w - 104.0, 8.0, 64.0, 30.0);
@@ -532,8 +474,7 @@ static void DAIVFRefreshStagedBarUI(void) {
             [win bringSubviewToFront:bar];
             gStagedFloatingBar = bar;
         }
-        gStagedBarInfoLabel.text = @"🎙️ 语音已提取 · 切到任意聊天发送";
-        [gStagedBarDurBtn setTitle:[NSString stringWithFormat:@"⏱%ld秒", (long)effSec] forState:UIControlStateNormal];
+        gStagedBarInfoLabel.text = [NSString stringWithFormat:@"🎙️ 已提取语音 (%ld秒) · 切到任意聊天发送", (long)realSec];
         [gStagedFloatingBar.superview bringSubviewToFront:gStagedFloatingBar];
     });
 }
@@ -553,7 +494,6 @@ static void DAIVFRefreshStagedBarUI(void) {
         gActiveMenuForwardBtn = nil;
     }
 
-    // Step 2: Locate local cached original audio file from message -> playback hook -> sandbox scan
     NSString *srcPath = nil;
     double realDur = 0;
     os_unfair_lock_lock(&gVoiceLock);
@@ -592,7 +532,6 @@ static void DAIVFRefreshStagedBarUI(void) {
 
     gStagedVoiceFilePath = staged;
     gStagedVoiceRealDurationSec = realDur;
-    gStagedVoiceOverrideSec = 0;
     gStagedVoiceArmedForRecordSwap = YES;
 
     DAIVFTrace([NSString stringWithFormat:@"📥 提取原语音成功 (%@ · %.1f秒)", staged.lastPathComponent, realDur]);
@@ -600,50 +539,25 @@ static void DAIVFRefreshStagedBarUI(void) {
     DAIVFShowToast([NSString stringWithFormat:@"✅ 已提取原声语音 (%.0f秒)！切到任意好友/群聊点「发送」或轻按「按住说话」1秒即发", realDur], [DAITheme emeraldAccent]);
 }
 
-- (void)barChangeDurationTapped {
-    UIViewController *top = [DAIVideoExtractor topMostViewController];
-    if (!top) return;
-    NSInteger cur = DAIVFEffectiveTargetDurationSeconds(gStagedVoiceRealDurationSec);
-    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"修改本条转发语音时长（对方可见）"
-                                                                message:[NSString stringWithFormat:@"原语音真实时长约 %.0f 秒。输入 1~999 秒，留空或填 0 则恢复原时长：", gStagedVoiceRealDurationSec]
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.placeholder = @"1 ~ 999 秒，例如 60 或 520";
-        tf.text = [NSString stringWithFormat:@"%ld", (long)cur];
-    }];
-    [al addAction:[UIAlertAction actionWithTitle:@"恢复原时长" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        gStagedVoiceOverrideSec = 0;
-        DAIVFRefreshStagedBarUI();
-    }]];
-    [al addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSInteger v = [al.textFields.firstObject.text integerValue];
-        gStagedVoiceOverrideSec = (v >= 1 && v <= 999) ? v : 0;
-        DAIVFRefreshStagedBarUI();
-    }]];
-    [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [top presentViewController:al animated:YES completion:nil];
-}
-
 - (void)barSendHereTapped {
     if (gStagedVoiceFilePath.length == 0) {
         DAIVFDismissStagedBar();
         return;
     }
-    NSInteger effSec = DAIVFEffectiveTargetDurationSeconds(gStagedVoiceRealDurationSec);
+    NSInteger realSec = MAX(1, (NSInteger)llround(gStagedVoiceRealDurationSec));
     UIViewController *chatVC = gLastActiveChatVC;
     if (!chatVC || !chatVC.viewIfLoaded || chatVC.viewIfLoaded.window == nil) {
         chatVC = [DAIVideoExtractor topMostViewController];
     }
     NSString *detail = nil;
-    BOOL ok = DAIVFDispatchStagedVoiceToChatVC(chatVC, gStagedVoiceFilePath, effSec, &detail);
+    BOOL ok = DAIVFDispatchStagedVoiceToChatVC(chatVC, gStagedVoiceFilePath, realSec, &detail);
     if (ok) {
-        DAIVFTrace([NSString stringWithFormat:@"📤 直发语音成功 (%ld秒) -> %@", (long)effSec, detail]);
-        DAIVFShowToast([NSString stringWithFormat:@"🎙️ 已发送原声语音（时长 %ld 秒）", (long)effSec], [DAITheme emeraldAccent]);
+        DAIVFTrace([NSString stringWithFormat:@"📤 直发语音成功 (%ld秒) -> %@", (long)realSec, detail]);
+        DAIVFShowToast([NSString stringWithFormat:@"🎙️ 已发送原声语音（%ld 秒）", (long)realSec], [DAITheme emeraldAccent]);
         DAIVFDismissStagedBar();
     } else {
         gStagedVoiceArmedForRecordSwap = YES;
-        DAIVFTrace([NSString stringWithFormat:@"🎙️ 切换录音原声替换通道 (%ld秒)", (long)effSec]);
+        DAIVFTrace([NSString stringWithFormat:@"🎙️ 切换录音原声替换通道 (%ld秒)", (long)realSec]);
         DAIVFShowToast(detail ?: @"请轻按当前聊天底部「按住说话」1秒松手，即自动发送已提取的原声语音！", [DAITheme amberAccent]);
     }
 }
@@ -726,7 +640,7 @@ static void DAIVFInstallHooks(void) {
     DAIVFInitOnce();
     DAIVFProbeVoiceClassesOnce();
 
-    // 1. Hook AVAudioPlayer -initWithContentsOfURL:error: to capture played local voice file cleanly!
+    // 1. Hook AVAudioPlayer -initWithContentsOfURL:error: to capture played local voice file
     {
         Class apCls = [AVAudioPlayer class];
         SEL sInitURL = @selector(initWithContentsOfURL:error:);
@@ -758,7 +672,7 @@ static void DAIVFInstallHooks(void) {
         }
     }
 
-    // 2. Hook AVAudioRecorder -stop: when staged voice is armed, transparently swap recorded temp file with staged raw audio!
+    // 2. Hook AVAudioRecorder -stop: when staged voice is armed, transparently swap recorded temp file with staged raw audio
     {
         Class recCls = [AVAudioRecorder class];
         SEL sStop = @selector(stop);
@@ -784,12 +698,12 @@ static void DAIVFInstallHooks(void) {
                 }
             });
             IMP actual = DAISafeSwizzle(recCls, sStop, NO, 'v', "", repl);
-            if (actual) { orig = actual; DAIVFLogHook(@"AVAudioRecorder", @"stop", YES, @"(零失败原声替换通道)"); }
+            if (actual) { orig = actual; DAIVFLogHook(@"AVAudioRecorder", @"stop", YES, @"(原声替换上传通道)"); }
             else { imp_removeBlock(repl); }
         }
     }
 
-    // 3. Hook UIView -didMoveToWindow (O(1) fast path: ONLY inspects AWEIM/IESIM *Menu* / *Popup* views!)
+    // 3. Hook UIView -didMoveToWindow (O(1) fast path: ONLY inspects AWEIM/IESIM *Menu* / *Popup* views)
     {
         Class vCls = [UIView class];
         SEL sMove = @selector(didMoveToWindow);
@@ -821,71 +735,7 @@ static void DAIVFInstallHooks(void) {
         }
     }
 
-    // 4. Hook TIMXOMessageNewProperty / TIMXSendMessageModel -setContent: for RECIPIENT-VISIBLE Custom Voice Duration!
-    for (NSString *propClsName in @[@"TIMXOMessageNewProperty", @"TIMXSendMessageModel", @"TIMXMessageNewProperty", @"IESIMSendMessageInput"]) {
-        Class cls = NSClassFromString(propClsName);
-        if (!cls) continue;
-        SEL sSetC = NSSelectorFromString(@"setContent:");
-        Method m = class_getInstanceMethod(cls, sSetC);
-        if (!m) continue;
-        __block IMP orig = method_getImplementation(m);
-        IMP repl = imp_implementationWithBlock(^(id selfObj, id contentArg) {
-            id eff = contentArg;
-            if ([contentArg isKindOfClass:[NSDictionary class]]) {
-                eff = DAIVFPatchVoiceContentDictIfNeeded((NSDictionary *)contentArg);
-            }
-            if (orig) ((void (*)(id, SEL, id))orig)(selfObj, sSetC, eff);
-        });
-        IMP actual = DAISafeSwizzle(cls, sSetC, NO, 'v', "@", repl);
-        if (actual) { orig = actual; DAIVFLogHook(propClsName, @"setContent:", YES, @"(发出语音时长对方可见)"); }
-        else { imp_removeBlock(repl); }
-    }
-
-    // 5. Hook AWEIMAudioMessage / IESIMAudioMessage -setDuration: + capture audio cells & active chat VC
-    for (NSString *amClsName in @[@"AWEIMAudioMessage", @"IESIMAudioMessage"]) {
-        Class cls = NSClassFromString(amClsName);
-        if (!cls) continue;
-        SEL sDur = NSSelectorFromString(@"setDuration:");
-        Method m = class_getInstanceMethod(cls, sDur);
-        if (m) {
-            char t2[16] = {0};
-            method_getArgumentType(m, 2, t2, sizeof(t2));
-            __block IMP orig = method_getImplementation(m);
-            if (t2[0] == 'q' || t2[0] == 'Q' || t2[0] == 'i' || t2[0] == 'I') {
-                IMP repl = imp_implementationWithBlock(^(id selfObj, long long durVal) {
-                    long long eff = durVal;
-                    if (DAIVFIsOutgoingAudioDurationPatchActive()) {
-                        NSString *sid = DAIVFStr(DAIVFKVC(selfObj, @"serverMessageID"));
-                        if (sid.length == 0 || [sid isEqualToString:@"0"]) {
-                            NSInteger targetSec = DAIVFEffectiveTargetDurationSeconds(gStagedVoiceRealDurationSec > 0 ? gStagedVoiceRealDurationSec : 5.0);
-                            eff = (durVal >= 500 || durVal == 0) ? ((long long)targetSec * 1000LL) : (long long)targetSec;
-                        }
-                    }
-                    if (orig) ((void (*)(id, SEL, long long))orig)(selfObj, sDur, eff);
-                });
-                IMP actual = DAISafeSwizzle(cls, sDur, NO, 'v', "q", repl);
-                if (actual) { orig = actual; DAIVFLogHook(amClsName, @"setDuration:", YES, @"(整型时长改写)"); }
-                else { imp_removeBlock(repl); }
-            } else if (t2[0] == 'd') {
-                IMP repl = imp_implementationWithBlock(^(id selfObj, double durVal) {
-                    double eff = durVal;
-                    if (DAIVFIsOutgoingAudioDurationPatchActive()) {
-                        NSString *sid = DAIVFStr(DAIVFKVC(selfObj, @"serverMessageID"));
-                        if (sid.length == 0 || [sid isEqualToString:@"0"]) {
-                            NSInteger targetSec = DAIVFEffectiveTargetDurationSeconds(gStagedVoiceRealDurationSec > 0 ? gStagedVoiceRealDurationSec : 5.0);
-                            eff = (durVal >= 500.0) ? ((double)targetSec * 1000.0) : (double)targetSec;
-                        }
-                    }
-                    if (orig) ((void (*)(id, SEL, double))orig)(selfObj, sDur, eff);
-                });
-                IMP actual = DAISafeSwizzle(cls, sDur, NO, 'v', "d", repl);
-                if (actual) { orig = actual; DAIVFLogHook(amClsName, @"setDuration:", YES, @"(浮点时长改写)"); }
-                else { imp_removeBlock(repl); }
-            }
-        }
-    }
-
-    // 6. Track active IM chat VC & voice cell message capture
+    // 4. Track active IM chat VC & voice cell message capture
     unsigned int totalCls = 0;
     Class *allCls = objc_copyClassList(&totalCls);
     if (allCls) {
@@ -935,7 +785,7 @@ static void DAIVFInstallHooks(void) {
     }
 }
 
-#pragma mark - Warm Amber Settings VC (语音转发与时长)
+#pragma mark - Warm Amber Settings VC (语音转发)
 
 @interface DAIVoiceForwardSettingsVC : UITableViewController
 @end
@@ -946,7 +796,7 @@ static void DAIVFInstallHooks(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"语音转发与时长";
+    self.title = @"语音转发";
     [DAITheme applyAmberStyleToViewController:self];
     [DAITheme applyAmberStyleToTableView:self.tableView];
 }
@@ -978,25 +828,18 @@ static void DAIVFInstallHooks(void) {
     }
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) return @"语音转发（跨单聊 / 跨群聊原生重传）";
-    if (section == 1) return @"自定义语音时长（对方也能看见）";
-    return @"40.6.0 运行时自检";
+    return section == 0 ? @"语音转发（跨单聊 / 跨群聊原生重传）" : @"40.6.0 运行时自检";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"使用方法：① 先轻点播放要转发的语音（加载本地原音频）→ ② 长按语音气泡点顶部「🎙️ 转发语音」→ ③ 切到任意好友单聊或群聊，点顶部浮条「发送」（或轻按底部「按住说话」1秒松手），100% 走原生上传通道发原声！";
-    if (section == 1) return @"开启后，你发出的普通语音及转发语音均会按设定秒数写入 IM 协议包，自己和对方聊天界面都能看到修改后的语音时长（支持 1~999 秒）。";
     return nil;
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 1;
-    if (section == 1) return 2;
-    return 1;
-}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     DAIConfig *cfg = [DAIConfig shared];
@@ -1011,30 +854,9 @@ static void DAIVFInstallHooks(void) {
         c.accessoryView = [DAITheme amberSwitchOn:cfg.voiceForwardEnabled target:self action:@selector(toggleForward:)];
         return c;
     }
-    if (indexPath.section == 1) {
-        if (indexPath.row == 0) {
-            UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-            c.selectionStyle = UITableViewCellSelectionStyleNone;
-            c.textLabel.text = @"开启自定义语音时长";
-            c.textLabel.textColor = [DAITheme primaryText];
-            c.detailTextLabel.text = @"发语音及转发语音时自动生效，对方也能看见";
-            c.detailTextLabel.textColor = [DAITheme secondaryText];
-            c.imageView.image = [DAITheme amberSymbol:@"timer" tint:[DAITheme emeraldAccent]];
-            c.accessoryView = [DAITheme amberSwitchOn:cfg.voiceCustomDurationEnabled target:self action:@selector(toggleCustomDur:)];
-            return c;
-        }
-        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-        c.textLabel.text = @"自定义显示时长";
-        c.textLabel.textColor = [DAITheme primaryText];
-        c.detailTextLabel.text = [NSString stringWithFormat:@"%ld 秒", (long)cfg.voiceCustomDurationSeconds];
-        c.detailTextLabel.textColor = [DAITheme amberLightText];
-        c.imageView.image = [DAITheme amberSymbol:@"waveform" tint:[DAITheme amberLightText]];
-        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return c;
-    }
 
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    c.textLabel.text = @"🔍 查看 40.6.0 语音转发与时长自检日志";
+    c.textLabel.text = @"🔍 查看 40.6.0 语音转发自检日志";
     c.textLabel.textColor = [DAITheme emeraldAccent];
     c.imageView.image = [DAITheme amberSymbol:@"checkmark.seal.fill" tint:[DAITheme emeraldAccent]];
     c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -1047,49 +869,11 @@ static void DAIVFInstallHooks(void) {
     else DAIVFDismissStagedBar();
 }
 
-- (void)toggleCustomDur:(UISwitch *)sw {
-    [DAIConfig shared].voiceCustomDurationEnabled = sw.on;
-    if (sw.on) [DAIVoiceForwarder installIfNeeded];
-}
-
-- (void)presentDurationPicker {
-    DAIConfig *cfg = [DAIConfig shared];
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择自定义语音时长（对方可见）"
-                                                                   message:@"也可选择底部手动输入任意 1~999 秒"
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSNumber *n in @[@1, @13, @52, @60, @99, @180, @520]) {
-        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%ld 秒", (long)n.integerValue] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            cfg.voiceCustomDurationSeconds = n.integerValue;
-            [self.tableView reloadData];
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"手动输入自定义秒数 (1~999)…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"自定义语音时长 (秒)" message:@"请输入 1 ~ 999 之间的整数" preferredStyle:UIAlertControllerStyleAlert];
-        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.keyboardType = UIKeyboardTypeNumberPad;
-            tf.text = [NSString stringWithFormat:@"%ld", (long)cfg.voiceCustomDurationSeconds];
-        }];
-        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b) {
-            NSInteger v = [al.textFields.firstObject.text integerValue];
-            if (v >= 1) cfg.voiceCustomDurationSeconds = MIN(999, v);
-            [self.tableView reloadData];
-        }]];
-        [self presentViewController:al animated:YES completion:nil];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:sheet animated:YES completion:nil];
-}
-
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1 && indexPath.row == 1) {
-        [self presentDurationPicker];
-        return;
-    }
-    if (indexPath.section == 2) {
+    if (indexPath.section == 1) {
         NSString *rep = [DAIVoiceForwarder diagnosticReport];
-        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"语音转发与时长 40.6.0 自检" message:rep preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:@"语音转发 40.6.0 自检" message:rep preferredStyle:UIAlertControllerStyleAlert];
         [al addAction:[UIAlertAction actionWithTitle:@"复制日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [UIPasteboard generalPasteboard].string = rep;
         }]];
@@ -1111,31 +895,21 @@ static void DAIVFInstallHooks(void) {
 }
 
 + (BOOL)hasAnyVoiceFeatureEnabled {
-    DAIConfig *cfg = [DAIConfig shared];
-    return cfg.voiceForwardEnabled || cfg.voiceCustomDurationEnabled;
+    return [DAIConfig shared].voiceForwardEnabled;
 }
 
 + (NSString *)summaryTextForCurrentConfig {
-    DAIConfig *cfg = [DAIConfig shared];
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (cfg.voiceForwardEnabled) [parts addObject:@"语音转发已开"];
-    if (cfg.voiceCustomDurationEnabled) [parts addObject:[NSString stringWithFormat:@"自定义 %ld秒", (long)cfg.voiceCustomDurationSeconds]];
-    if (parts.count == 0) return @"长按转发原声语音 · 自定义语音时长(对方可见)";
-    return [parts componentsJoinedByString:@" · "];
+    return [DAIConfig shared].voiceForwardEnabled ? @"已开启 · 长按语音转发原声" : @"长按转发原声语音（跨单聊/群聊）";
 }
 
 + (NSString *)diagnosticReport {
     DAIVFInitOnce();
     DAIVFProbeVoiceClassesOnce();
-    DAIConfig *cfg = [DAIConfig shared];
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"虎渐渐抖音助手 v%@ · 语音转发与时长 40.6.0 自检\n", [DAIConfig pluginVersion]];
+    [out appendFormat:@"虎渐渐抖音助手 v%@ · 语音转发 40.6.0 自检\n", [DAIConfig pluginVersion]];
     [out appendString:@"====================================\n"];
-    [out appendFormat:@"语音转发:%@ · 自定义时长:%@ (%ld秒)\n",
-     cfg.voiceForwardEnabled ? @"开" : @"关",
-     cfg.voiceCustomDurationEnabled ? @"开" : @"关",
-     (long)cfg.voiceCustomDurationSeconds];
-    [out appendFormat:@"当前暂存语音:%@ (%.1f秒) · 最近录音替换:%@\n",
+    [out appendFormat:@"语音转发开关：%@\n", [DAIConfig shared].voiceForwardEnabled ? @"开" : @"关"];
+    [out appendFormat:@"当前暂存语音：%@ (%.1f秒) · 最近录音替换：%@\n",
      gStagedVoiceFilePath ? gStagedVoiceFilePath.lastPathComponent : @"无",
      gStagedVoiceRealDurationSec,
      gLastRecordedTempPath ? gLastRecordedTempPath.lastPathComponent : @"无"];
